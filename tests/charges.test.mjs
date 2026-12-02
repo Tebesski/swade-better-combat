@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {successfulAttack} from "../scripts/attacks.mjs";
+import {toggleGear} from "../scripts/gear-toggle.mjs";
+import {AMMUNITION_TYPE, SUCCESSFUL_ATTACK, canUse, chargeExpired, chargeSupply, commitAttack, compatibleSupplies, damageOptions, installEquipment,
+  damageRollProfiles, equipmentData, linkedDamageAllowed, powerState, servicePack, spendPower} from "../scripts/equipment.mjs";
+
+const moduleId = "swade-better-combat";
+const packPath = `flags.${moduleId}.equipment.pack`;
+
+test("clock updates refresh only actors whose installed charge crosses its deadline", () => {
+  const hooks = new Map();
+  class Items extends Map { [Symbol.iterator]() { return this.values(); } }
+  class Item {}
+  globalThis.Hooks = {on: (event, callback) => hooks.set(event, callback), once: (event, callback) => hooks.set(event, callback)};
+  globalThis.CONFIG = {Item: {documentClass: Item}};
+  const actor = {items: new Items(), resets: 0, reset() { this.resets++; }, render() {}};
+  const idle = {items: new Items(), reset: () => assert.fail("unrelated actor refreshed")};
+  const first = {id: "a", actor, getFlag: () => ({pack: {expiresAt: 100}}), render() {}};
+  const second = {id: "b", actor, getFlag: () => ({pack: {expiresAt: 105}}), render() {}};
+  actor.items.set(first.id, first);
+  actor.items.set(second.id, second);
+  globalThis.game = {actors: [idle, actor]};
+  installEquipment(() => {});
+  hooks.get("ready")();
+  const tick = hooks.get("updateWorldTime");
+  tick(95, 5);
+  assert.equal(actor.resets, 0);
+  tick(110, 15);
+  assert.equal(actor.resets, 1);
+  tick(120, 10);
+  assert.equal(actor.resets, 1);
+  tick(95, -25);
+  assert.equal(actor.resets, 2);
+  hooks.get("deleteItem")(first);
+  tick(100, 5);
+  assert.equal(actor.resets, 2);
+});
+
+function fixture({trigger = "action", charge = 10, durationHours = 0, quantity = 1, expendable = false} = {}) {
+  const calls = {created: [], removed: [], sounds: [], prepared: []};
+  let idCounter = 0;
+  const actor = {isOwner: true, items: new Map(),
+    async updateEmbeddedDocuments(_type, updates) {
+      for (const update of updates) await this.items.get(update._id).update(update);
+      return updates.map(update => this.items.get(update._id));
+    },
+    async createEmbeddedDocuments(_type, data) {
+      const created = data.map(entry => document(`created-${++idCounter}`, entry));
+      calls.created.push(...created);
+      return created;
+    },
+    async deleteEmbeddedDocuments(_type, ids) {
+      calls.removed.push(...ids);
+      ids.forEach(id => this.items.delete(id));
+    }};
+  actor.items.filter = predicate => [...actor.items.values()].filter(predicate);
+  actor.items.find = predicate => [...actor.items.values()].find(predicate);
+  globalThis.game = {time: {worldTime: 3600}, modules: new Map([["swade-grid-inventory", {api: {
+    prepareCarriedItems(a, data) { assert.equal(a, actor); calls.prepared.push(...data); return data; },
+    playSound(item, event) { calls.sounds.push([item.id, event]); }
+  }}]])};
+  globalThis.foundry = {utils: {randomID: () => `pack-${++idCounter}`, deepClone: structuredClone,
+    getProperty: (object, key) => key.split(".").reduce((part, name) => part?.[name], object)}};
+
+  function document(id, {name, type, system, flags}) {
+    const item = {id, name, type, system, flags, actor, isOwner: true,
+      _source: {system, flags},
+      getFlag: (scope, key) => flags[scope]?.[key], toObject: () => structuredClone({name, type, system, flags}),
+      async update(changes) {
+        if (Object.hasOwn(changes, packPath)) flags[moduleId].equipment.pack = changes[packPath];
+        if (Object.hasOwn(changes, "system.quantity")) system.quantity = changes["system.quantity"];
+        const replacement = `flags.${moduleId}.equipment.needsReplacement`;
+        if (Object.hasOwn(changes, replacement)) flags[moduleId].equipment.needsReplacement = changes[replacement];
+        return this;
+      }};
+    actor.items.set(id, item);
+    return item;
+  }
+  const equipment = {powered: true, requiresPower: true, chargeTrigger: trigger, burnout: false,
+    packs: [{code: "mana"}], actions: {pulse: {cost: 3, pack: "mana"}}};
+  const weapon = document("blade", {name: "Manablade", type: "weapon", system: {ap: 0, damage: "@str+d8"},
+    flags: {[moduleId]: {equipment}}});
+  const source = document("mana", {name: "Mana Accumulator", type: AMMUNITION_TYPE,
+    system: {quantity, subtype: "charge", ammoCode: "mana", destroyWhenEmpty: expendable,
+      charges: {hasCharges: true, charges: [{value: charge, max: 10}]}},
+    flags: {[moduleId]: {supply: {kind: "ammo", durationHours, expendable, ap: 4, heavy: true}}}});
+  return {actor, weapon, source, calls, loaded: () => equipmentData(weapon).pack};
+}
+
+test("a battery has its own pool and can be unloaded with exactly its remaining charges", async () => {
+  const {weapon, source, calls, loaded} = fixture({quantity: 2});
+  assert.equal(canUse(weapon, "pulse", {notify: false}), false);
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), []);
+  assert.deepEqual(compatibleSupplies(weapon, "pack"), [source]);
+  assert.equal(await servicePack(weapon, "install", source.id), true);
+  assert.deepEqual(calls.sounds, [[source.id, "equip"]]);
+  assert.equal(loaded().charge, 10);
+  assert.equal(source.system.quantity, 1);
+  await spendPower(weapon, "pulse");
+  assert.equal(loaded().charge, 7);
+  assert.equal(source.system.charges.charges[0].value, 10);
+  await servicePack(weapon, "remove");
+  assert.equal(loaded(), null);
+  const [returned] = calls.created;
+  assert.equal(calls.prepared.length, 1);
+  assert.equal(returned.system.charges.charges[0].value, 7);
+  await servicePack(weapon, "install", returned.id);
+  assert.equal(loaded().charge, 7);
+  assert.deepEqual(calls.removed, [returned.id]);
+});
+
+test("toggleable gear spends timed charge only while switched on and preserves the balance when ejected", async () => {
+  const {actor, weapon: gear, source, loaded, calls} = fixture({durationHours: 1});
+  const flags = gear.flags[moduleId];
+  gear.type = "gear";
+  flags.gearToggle = {enabled: true};
+  gear.effects = actor.effects = [];
+  game.user = {targets: new Set()};
+  const update = gear.update.bind(gear);
+  gear.update = async changes => {
+    await update(changes);
+    if (changes[`flags.${moduleId}.gearToggleState`]) flags.gearToggleState = changes[`flags.${moduleId}.gearToggleState`];
+    if (`flags.${moduleId}.-=gearToggleState` in changes) delete flags.gearToggleState;
+  };
+  assert.equal(await servicePack(gear, "install", source.id), true);
+  assert.equal(loaded().remainingDuration, 3600);
+  game.time.worldTime += 7200;
+  assert.equal(await toggleGear(gear), true);
+  game.time.worldTime += 1200;
+  assert.equal(await toggleGear(gear), false);
+  assert.equal(loaded().remainingDuration, 2400);
+  assert.equal(await servicePack(gear, "remove"), true);
+  game.time.worldTime += 7200;
+  assert.equal(await servicePack(gear, "install", calls.created[0].id), true);
+  assert.equal(await toggleGear(gear), true);
+  game.time.worldTime += 2400;
+  assert.equal(powerState(gear).expired, true);
+  assert.equal(await toggleGear(gear), false);
+  await assert.rejects(toggleGear(gear), /usable charge/);
+});
+
+test("unloading an old power pack recreates its missing supply and keeps its remaining charges", async () => {
+  const {actor, weapon, source, calls, loaded} = fixture();
+  actor.items.delete(source.id);
+  equipmentData(weapon).pack = {id: "old", sourceId: source.id, charge: 3,
+    profile: {name: "Old Pack", code: "mana", capacity: 10, ap: 4, heavy: true, weight: 2}};
+  assert.equal(await servicePack(weapon, "remove"), true);
+  assert.equal(loaded(), null);
+  const [restored] = calls.created;
+  assert.equal(restored.name, "Old Pack");
+  assert.equal(restored.system.weight, 2);
+  assert.equal(chargeSupply(restored).charge, 3);
+  assert.equal(chargeSupply(restored).profile.ap, 4);
+});
+
+test("switching charges preserves both pools, rejects stale views, and plays the matching sounds", async () => {
+  const {weapon, source, calls, loaded} = fixture({quantity: 2});
+  const audio = [];
+  foundry.audio = {AudioHelper: {async play({src}) { audio.push(src); }}};
+  equipmentData(weapon).poweredActions = [{id: "pulse", trigger: "action", action: "pulse", mode: "spend",
+    automatic: false, armed: true, pack: "mana", cost: 3, soundCharge: "in.ogg", soundUncharge: "out.ogg", soundUse: "use.ogg"}];
+  await servicePack(weapon, "install", source.id);
+  await spendPower(weapon, "pulse");
+  assert.equal(loaded().charge, 7);
+  const id = loaded().id;
+  assert.equal(await servicePack(weapon, "replace", source.id, "wrong-pack"), false);
+  assert.equal(loaded().id, id);
+  assert.equal(await servicePack(weapon, "replace", source.id, id), true);
+  assert.notEqual(loaded().id, id);
+  assert.equal(loaded().charge, 10);
+  assert.equal(calls.created[0].system.charges.charges[0].value, 7);
+  assert.equal(source.system.quantity, 0);
+  assert.deepEqual(audio, ["in.ogg", "use.ogg", "out.ogg", "in.ogg"]);
+});
+
+test("timed energy expires at the world-time boundary and survives unloading without restarting", async () => {
+  const {weapon, source, calls, loaded} = fixture({durationHours: 24});
+  await servicePack(weapon, "install", source.id);
+  const deadline = loaded().expiresAt;
+  assert.equal(deadline, 3600 + 24 * 60 * 60);
+  game.time.worldTime += 12 * 60 * 60;
+  await servicePack(weapon, "remove");
+  const [returned] = calls.created;
+  await servicePack(weapon, "install", returned.id);
+  assert.equal(loaded().expiresAt, deadline);
+  game.time.worldTime = deadline - 1;
+  assert.equal(powerState(weapon, "formula", "attack").allowed, true);
+  const attack = {packId: loaded().id, powerRequired: true};
+  game.time.worldTime++;
+  assert.equal(chargeExpired(loaded()), true);
+  assert.equal(powerState(weapon, "damage", "damage").allowed, false);
+  await assert.rejects(commitAttack(weapon, attack, {}), /changed before/);
+  assert.equal(linkedDamageAllowed(weapon, "damage", damageRollProfiles(weapon, "damage", {profiles: [loaded().profile]})), false);
+  assert.equal(await servicePack(weapon, "recharge"), true);
+  assert.equal(loaded().expiresAt, deadline + 24 * 60 * 60);
+  assert.equal(powerState(weapon, "damage", "damage").allowed, true);
+});
+
+test("the Manablade spends on a successful attack once and preserves the final hit’s AP", async () => {
+  const {weapon, source, loaded} = fixture({trigger: SUCCESSFUL_ATTACK, charge: 1, expendable: true});
+  assert.equal(canUse(weapon, "formula", {event: "attack", notify: false}), false);
+  await servicePack(weapon, "install", source.id);
+  const power = powerState(weapon, "formula", "attack");
+  assert.equal(power.cost, 0);
+  assert.equal(power.hitCost, 1);
+  const attack = {id: "strike", packId: loaded().id, hitCost: power.hitCost, powerRequired: true,
+    profiles: [power.pack.profile], targets: [{uuid: "target", tn: 7}]};
+  const miss = {total: 6, terms: []};
+  assert.equal(successfulAttack(attack, miss), false);
+  await commitAttack(weapon, attack, miss);
+  assert.equal(loaded().charge, 1);
+  const hit = {total: 7, terms: [], rerollMode: "free"};
+  assert.equal(successfulAttack(attack, hit), true);
+  await commitAttack(weapon, attack, hit, {hit: true});
+  await commitAttack(weapon, {...attack, powerPaidOnHit: false}, hit, {hit: true});
+  assert.equal(loaded().charge, 0);
+  assert.equal(canUse(weapon, "formula", {event: "attack", notify: false}), false);
+  assert.equal(canUse(weapon, "damage", {event: "damage", notify: false}), false);
+  assert.equal(linkedDamageAllowed(weapon, "damage", damageRollProfiles(weapon, "damage", {...attack, powerPaidOnHit: false})), false);
+  const profiles = damageRollProfiles(weapon, "damage", attack);
+  assert.equal(linkedDamageAllowed(weapon, "damage", profiles), true);
+  assert.equal(damageOptions(weapon, {}, profiles).ap, 4);
+  assert.equal(damageOptions(weapon, {}, profiles).isHeavyWeapon, true);
+});
+
+test("suspending automatic charge use preserves the loaded supply and explicitly charged actions", async () => {
+  const {weapon, source, loaded} = fixture({trigger: "damage"});
+  await servicePack(weapon, "install", source.id);
+  const pending = powerState(weapon, "damage", "damage");
+  const data = equipmentData(weapon);
+  data.automaticDisabled = true;
+  assert.equal(powerState(weapon, "damage", "damage").available, false);
+  assert.equal(powerState(weapon, "damage", "damage").allowed, false);
+  assert.equal(powerState(weapon, "damage", "damage").cost, 0);
+  await assert.rejects(spendPower(weapon, "damage", {event: "damage", expected: pending}), /changed before/);
+  assert.equal(loaded().charge, 10);
+  data.requiresPower = false;
+  assert.equal(powerState(weapon, "damage", "damage").allowed, true);
+  assert.deepEqual(damageRollProfiles(weapon, "damage", {profiles: [loaded().profile]}), []);
+  assert.equal(damageRollProfiles(weapon, "damage", {profiles: [loaded().profile], powerApplied: true})[0].ap, 4);
+  await spendPower(weapon, "pulse");
+  assert.equal(loaded().charge, 7);
+  data.automaticDisabled = false;
+  await spendPower(weapon, "damage", {event: "damage"});
+  assert.equal(loaded().charge, 6);
+});

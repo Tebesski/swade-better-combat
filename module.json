@@ -1,0 +1,29 @@
+{
+  "id": "swade-better-combat",
+  "title": "SWADE Better Combat",
+  "description": "Advanced targeting, attack maneuvers, rechargeable equipment, ammunition, and damage resolution.",
+  "version": "1.0.0",
+  "compatibility": {"minimum": "14", "verified": "14", "maximum": "14"},
+  "socket": true,
+  "relationships": {
+    "systems": [{"id": "swade", "type": "system", "compatibility": {"minimum": "6.0.4"}}]
+  },
+  "documentTypes": {
+    "Item": {"ammunition": {"htmlFields": ["description", "notes"]}, "attachment": {"htmlFields": ["description", "notes"]}}
+  },
+  "packs": [
+    {"name": "actions", "label": "Better Combat Actions", "path": "packs/actions", "type": "Item", "system": "swade"},
+    {"name": "action-macros", "label": "Better Combat Action Macros", "path": "packs/action-macros", "type": "Macro", "system": "swade"},
+    {"name": "attachments", "label": "Better Combat Attachments", "path": "packs/attachments", "type": "Item", "system": "swade"},
+    {"name": "weapons", "label": "Better Combat Weapons", "path": "packs/weapons", "type": "Item", "system": "swade"},
+    {"name": "macros", "label": "Better Combat Macros", "path": "packs/macros", "type": "Macro", "system": "swade"}
+  ],
+  "packFolders": [{
+    "name": "SWADE Better",
+    "sorting": "a",
+    "folders": [{"name": "Better Combat", "sorting": "a", "packs": ["actions", "action-macros", "attachments", "weapons", "macros"]}]
+  }],
+  "esmodules": ["scripts/main.mjs"],
+  "styles": ["styles/advanced-targeting.css", "styles/combat.css"],
+  "languages": [{"lang": "en", "name": "English", "path": "lang/en.json"}]
+}

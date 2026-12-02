@@ -1,0 +1,381 @@
+import {automaticVigor, expireInjuries, installInjuryRules, injuryDuration, rollInjury} from "./injuries.mjs";
+import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
+import {mountParent} from "./attachments.mjs";
+import {stunEffect} from "./stun-charge-rules.mjs";
+
+const INCAPACITATED = "incapacitated";
+const BLEEDING = "bleeding-out";
+const transitions = new Map();
+const bleeding = new Map();
+const woundWrites = new Map();
+const inventoryId = "swade-grid-inventory";
+const defeatedId = () => CONFIG.specialStatusEffects.DEFEATED;
+const creature = actor => ["character", "npc"].includes(actor?.type);
+const status = (actor, id) => actor.effects.find(effect => effect.statuses.has(id)
+  && (id !== INCAPACITATED || (!effect.statuses.has(defeatedId()) && !effect.flags?.[MODULE_ID]?.stunCharge)));
+const automated = effect => effect?.flags?.[MODULE_ID]?.incapacityDefeat;
+const definition = id => CONFIG.statusEffects[id] ?? CONFIG.statusEffects.find(effect => effect.id === id);
+const edge = (actor, swid) => actor.items.some(item => item.type === "edge" && item.system.swid === swid);
+const recovery = actor => actor.flags?.[MODULE_ID]?.recovery ?? {};
+const enabled = value => value === true || value === "true";
+const deathProtected = actor => game.settings.get("swade", "heroesNeverDie") || actor.getFlag("swade", "ignoreBleedOut")
+  || enabled(recovery(actor).ignoreBleedOut);
+const hardToKill = actor => edge(actor, "hard-to-kill") || enabled(actor.flags?.["swade-core-rules"]?.hardToKill);
+function toughWoundLimit(actor) {
+  if (!actor.isWildcard) return 0;
+  let limit = 0;
+  for (const item of actor.items) {
+    if (item.type !== "edge") continue;
+    if (item.system.swid === "tougher-than-nails") return 5;
+    if (item.system.swid === "tough-as-nails") limit = 4;
+  }
+  return limit;
+}
+const text = key => game.i18n.localize(key);
+const flag = key => `flags.${MODULE_ID}.${key}`;
+const label = key => `${MODULE_ID}.Incapacitation.${key}`;
+
+export function woundApplication(value, max, incoming) {
+  const total = value + incoming;
+  return {value: Math.min(total, max), overflow: total > max};
+}
+
+function queue(tasks, actor, work) {
+  const key = actor.uuid;
+  const task = (tasks.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+  tasks.set(key, task);
+  return task.finally(() => { if (tasks.get(key) === task) tasks.delete(key); });
+}
+
+export function bleedingOutcome(roll) {
+  return {critical: "death", failure: "death", success: "bleeding", raise: "stabilized"}[stabilisationResult(roll)];
+}
+
+export function stabilisationResult(roll) {
+  if (roll.isCritfail) return "critical";
+  if (roll.total < 4) return "failure";
+  return roll.total >= 8 ? "raise" : "success";
+}
+
+function stabilisationParagraph(roll) {
+  const outcome = stabilisationResult(roll);
+  return `<p class="better-combat-stabilisation">${text(label("Stabilisation"))} <strong data-result="${outcome}">${text(label(outcome))}</strong>.</p>`;
+}
+
+function recoveryOptions(actor, phase) {
+  const rule = recovery(actor)[phase] ?? {};
+  const bleedOut = phase === "bleedingOut";
+  const native = bleedOut ? actor.system.attributes.vigor.bleedOut : null;
+  const additionalMods = [];
+  if (native?.modifier) additionalMods.push({label: text("SWADE.EffectCallbacks.BleedingOut.BleedOutModifier"), value: native.modifier});
+  const value = Number(rule.modifier);
+  if (Number.isFinite(value) && value) additionalMods.push({label: text(label(bleedOut ? "BleedingOutModifier" : "IncapacitationModifier")), value});
+  return {additionalMods, ignoreWounds: hardToKill(actor) || !!native?.ignoreWounds || enabled(rule.ignoreWounds),
+    effectFlags: ["stabilisation", ...(bleedOut ? [BLEEDING] : ["incapacitation", "injury"])]};
+}
+
+async function markCombatants(actor, active) {
+  for (const combat of game.combats ?? []) {
+    const updates = [];
+    for (const entry of combat.combatants) {
+      if (!entry.canUserModify(game.user, "update") || entry.actor?.uuid !== actor.uuid) continue;
+      if (active && !entry.defeated) updates.push({_id: entry.id, defeated: true, [flag("incapacityDefeat")]: true});
+      else if (!active && entry.getFlag(MODULE_ID, "incapacityDefeat")) {
+        updates.push({_id: entry.id, defeated: false, [flag("incapacityDefeat")]: false});
+      }
+    }
+    if (updates.length) await combat.updateEmbeddedDocuments("Combatant", updates);
+  }
+}
+
+async function markDefeated(actor, fatal = false) {
+  const existing = status(actor, defeatedId());
+  if (existing) {
+    const changes = {};
+    if (existing.disabled) changes.disabled = false;
+    if (fatal && !existing.flags?.[MODULE_ID]?.fatal) changes[flag("fatal")] = true;
+    if (Object.keys(changes).length) await existing.update(changes);
+  } else {
+    const data = foundry.utils.deepClone(definition(defeatedId()));
+    data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {incapacityDefeat: true, fatal}});
+    await actor.toggleActiveEffect(data, {active: true, overlay: true});
+  }
+  await markCombatants(actor, true);
+}
+
+async function applyIncapacitated(actor) {
+  await stunEffect(actor)?.delete();
+  const effect = status(actor, INCAPACITATED);
+  if (!effect) await actor.toggleActiveEffect(INCAPACITATED, {active: true, overlay: true});
+  else if (effect.disabled || !effect.getFlag("core", "overlay")) {
+    await effect.update({disabled: false, "flags.core.overlay": true});
+  }
+  await markDefeated(actor);
+}
+
+async function dropHeldItems(actor) {
+  const grid = game.modules.get(inventoryId);
+  if (grid?.active && grid.api?.storeHeldItems) return grid.api.storeHeldItems(actor);
+  const {OFF_HAND, MAIN_HAND, TWO_HANDS, EQUIPPED, CARRIED, STORED} = CONFIG.SWADE.CONST.EQUIP_STATE;
+  const hands = [OFF_HAND, MAIN_HAND, TWO_HANDS];
+  const held = actor.items.filter(item => !item.flags?.[inventoryId]?.naturalWeapon && !mountParent(item)
+    && (hands.includes(item.system.equipStatus) || item.type === "shield" && item.system.equipStatus === EQUIPPED));
+  if (!held.length) return [];
+  const updates = held.map(item => ({_id: item.id, "system.equipStatus": grid?.active ? STORED : CARRIED}));
+  return (await actor.updateEmbeddedDocuments("Item", updates)).map(item => item.name);
+}
+
+async function fallProne(actor) {
+  if (!actor.statuses.has("prone")) await actor.toggleActiveEffect("prone", {active: true});
+  return dropHeldItems(actor).catch(error => { report(error); return []; });
+}
+
+function fallParagraph(name, dropped) {
+  const items = foundry.utils.escapeHTML(new Intl.ListFormat(game.i18n.lang).format(dropped));
+  return `<p>${game.i18n.format(label(dropped.length ? "FallAndDrop" : "Fall"), {name, items})}</p>`;
+}
+
+async function postOutcome(actor, content) {
+  await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor}), content},
+    {messageMode: game.settings.get("core", "messageMode")});
+}
+
+async function cheatDeath(actor) {
+  if (!edge(actor, "harder-to-kill")) return null;
+  const roll = await new Roll("1d2").evaluate({allowInteractive: false});
+  return {total: roll.total, survives: roll.total === 2};
+}
+
+function survivalParagraph(attempt) {
+  return attempt ? `<p>${game.i18n.format(label(attempt.survives ? "HarderToKillSurvived" : "HarderToKillFailed"), attempt)}</p>` : "";
+}
+
+function deathrattleAttack(actor, target, source) {
+  if (!edge(actor, "deathrattle") || !globalThis.canvas?.ready || target?.parent !== canvas.scene || source?.scene !== canvas.scene.id) return null;
+  const attacker = canvas.tokens.get(source.token);
+  if (!attacker?.actor || attacker.actor.uuid === actor.uuid || !attacker.visible) return null;
+  const effects = game.modules.get("swade-better-effects")?.api;
+  const weapons = actor.itemTypes.weapon.filter(item => item.isReadied && (item.system.isMelee
+    || effects?.getFlags(item).includes("thrown")
+    || [text("SWADE.Skills.Athletics"), "athletics"].some(name => name.toLowerCase() === item.system.actions?.trait?.trim().toLowerCase())));
+  if (weapons.length) return {attacker, weapons};
+}
+
+async function offerDeathrattle(actor, {attacker, weapons}) {
+  const name = foundry.utils.escapeHTML(attacker.name);
+  const id = await foundry.applications.api.DialogV2.wait({
+    window: {title: text(label("Deathrattle"))},
+    content: `<p>${game.i18n.format(label("DeathrattlePrompt"), {name})}</p>`,
+    buttons: [...weapons.map(item => ({action: item.id, label: item.name})),
+      {action: "skip", label: text(label("DeclineDeathrattle")), callback: () => false}],
+    rejectClose: false
+  });
+  const item = id && actor.items.get(id);
+  if (!item?.isReadied || !attacker.actor) return;
+  const previous = [...game.user.targets].map(token => token.id);
+  canvas.tokens.setTargets([attacker.id], {mode: "replace"});
+  try {
+    await game.swade.itemChatCardHelper.handleAction(item, actor, "formula", {});
+  } finally {
+    canvas.tokens.setTargets(previous, {mode: "replace"});
+  }
+}
+
+async function startBleeding(actor) {
+  const existing = status(actor, BLEEDING);
+  if (existing?.active) return;
+  const combat = game.combat;
+  const index = combat?.turns.findIndex(entry => entry.actor?.uuid === actor.uuid) ?? -1;
+  const bleedingStart = combat?.started && index >= 0 ? {combatId: combat.id, round: combat.round + Number(index <= combat.turn)} : null;
+  if (existing) {
+    await existing.update({disabled: false, [flag("bleedingStart")]: bleedingStart, [flag("lastBleedingRoll")]: null});
+    return;
+  }
+  const data = foundry.utils.deepClone(definition(BLEEDING));
+  data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {bleedingStart}});
+  await actor.toggleActiveEffect(data, {active: true});
+}
+
+export function incapacitate(actor, location, target, source) {
+  if (!creature(actor) || !actor.isOwner) return;
+  return queue(transitions, actor, async () => {
+    const alreadyIncapacitated = status(actor, INCAPACITATED)?.active;
+    await applyIncapacitated(actor);
+    if (alreadyIncapacitated) return;
+    if (!actor.isWildcard) return fallProne(actor);
+    const reaction = deathrattleAttack(actor, target, source);
+    let dropped = reaction ? null : await fallProne(actor);
+    const name = foundry.utils.escapeHTML(actor.name);
+    const roll = await automaticVigor(actor, text("SWADE.DamageApplicator.Incapacitation.InjuryRoll"), recoveryOptions(actor, "incapacitation"));
+    if (!roll) return postOutcome(actor, fallParagraph(name, dropped ?? await fallProne(actor)));
+    const protectedFromDeath = deathProtected(actor);
+    const duration = injuryDuration(roll, protectedFromDeath);
+    const attempt = duration === "fatal" ? await cheatDeath(actor) : null;
+    if (duration === "fatal" && !attempt?.survives) await markDefeated(actor, true);
+    const startsBleeding = duration === "permanent" && !protectedFromDeath;
+    if (startsBleeding) await startBleeding(actor);
+    const preventInjury = enabled(recovery(actor).preventInjury);
+    const key = {fatal: "Dies", permanent: startsBleeding ? "PermanentInjury" : "PermanentInjuryHND",
+      healed: "TemporaryInjury", day: "ShortInjury"}[duration];
+    const outcome = attempt?.survives ? "" : duration !== "fatal" && preventInjury
+      ? `<p>${game.i18n.format(label(startsBleeding ? "BleedingWithoutInjury" : "InjuryPrevented"), {name})}</p>`
+      : game.i18n.format(`SWADE.DamageApplicator.Incapacitation.${key}`, {name});
+    const suffersInjury = duration !== "fatal" && !preventInjury;
+    if (reaction) {
+      if (suffersInjury) await rollInjury(actor, duration, location).catch(report);
+      await offerDeathrattle(actor, reaction).catch(report);
+      dropped = await fallProne(actor);
+    }
+    await postOutcome(actor, stabilisationParagraph(roll) + fallParagraph(name, dropped) + outcome + survivalParagraph(attempt));
+    if (!reaction && suffersInjury) await rollInjury(actor, duration, location);
+  });
+}
+
+export async function applyWounds(actor, token, incoming, {gritty = false, location, source} = {}) {
+  return queue(woundWrites, actor, async () => {
+    const {value, max} = actor.system.wounds;
+    const result = woundApplication(value, max, incoming);
+    if (result.value !== value) await actor.update({"system.wounds.value": result.value});
+    if (result.overflow) {
+      const transition = creature(actor) ? incapacitate(actor, location, token, source) : applyIncapacitated(actor);
+      await transition?.catch(report);
+    }
+    else if (gritty && incoming > 0 && actor.isWildcard && game.settings.get("swade", "grittyDamage")) {
+      await rollInjury(actor, "healed", location).catch(report);
+    }
+  });
+}
+
+function bleed(actor, combat, round) {
+  return queue(bleeding, actor, async () => {
+    const effect = status(actor, BLEEDING);
+    if (!effect?.active || !actor.isOwner || status(actor, defeatedId())?.flags?.[MODULE_ID]?.fatal) return;
+    const flags = effect.flags?.[MODULE_ID];
+    const last = flags?.lastBleedingRoll, start = flags?.bleedingStart;
+    if (last?.combatId === combat.id && last.round >= round || start?.combatId === combat.id && start.round > round) return;
+    const roll = await automaticVigor(actor, text("SWADE.EffectCallbacks.BleedingOut.Title"), recoveryOptions(actor, "bleedingOut"));
+    if (!roll) return;
+    await effect.update({[flag("lastBleedingRoll")]: {combatId: combat.id, round}});
+    const result = deathProtected(actor) ? "stabilized" : bleedingOutcome(roll);
+    const attempt = result === "death" ? await cheatDeath(actor) : null;
+    if (result === "death" && !attempt?.survives) await markDefeated(actor, true);
+    if (result !== "bleeding") await effect.delete();
+    const resultLabel = {death: "Fail", bleeding: "Success", stabilized: "Raise"}[result];
+    const summary = `${actor.name} · ${text(`SWADE.EffectCallbacks.BleedingOut.${resultLabel}`)}`;
+    const outcome = attempt?.survives ? "" : `<p>${foundry.utils.escapeHTML(summary)}</p>`;
+    await postOutcome(actor, stabilisationParagraph(roll) + outcome + survivalParagraph(attempt));
+  });
+}
+
+function scheduleBleeding(combat, previous, current) {
+  if (!combat.started || current.round < previous.round) return;
+  const run = (combatants, round) => {
+    for (const actor of new Set(combatants.map(entry => entry.actor))) {
+      if (!actor?.isWildcard || !actor.statuses.has(BLEEDING)) continue;
+      const owner = game.users.activeGM ?? game.users.find(user => user.active && actor.testUserPermission(user, "OWNER"));
+      if (owner?.id === game.user.id) void bleed(actor, combat, round).catch(report);
+    }
+  };
+  const advancedRound = current.round > previous.round;
+  if (advancedRound && previous.round > 0) run(combat.turns, previous.round);
+  const start = advancedRound ? 0 : (previous.turn ?? -1) + 1;
+  if (current.turn != null && current.turn >= start) run(combat.turns.slice(start, current.turn + 1), current.round);
+}
+
+function capWounds(actor, changes, options) {
+  if (!creature(actor)) return;
+  const value = foundry.utils.getProperty(changes, "system.wounds.value");
+  const nextMax = foundry.utils.getProperty(changes, "system.wounds.max");
+  if (value === undefined && nextMax === undefined) return;
+  const max = Math.max(Number(nextMax ?? actor.system.wounds.max), toughWoundLimit(actor));
+  const incoming = Number(value ?? actor.system.wounds.value);
+  if (!(incoming > max)) return;
+  foundry.utils.setProperty(changes, "system.wounds.value", max);
+  // At the cap, Foundry would discard the unchanged value before updateActor.
+  if (actor.system._source.wounds.value === max) options.diff = false;
+  options.betterCombatWoundOverflow ??= {};
+  options.betterCombatWoundOverflow[actor.uuid] = true;
+}
+
+export function installIncapacitation() {
+  const image = definition(INCAPACITATED)?.img;
+  const defeated = definition(defeatedId());
+  if (defeated && image) defeated.img = image;
+  Hooks.on("swadeActorPrepareDerivedData", actor => {
+    if (creature(actor)) actor.system.wounds.max = Math.max(actor.system.wounds.max, toughWoundLimit(actor));
+  });
+  wrapMethod(CONFIG.ActiveEffect.documentClass.prototype, "prepareDerivedData", function (original, ...args) {
+    const result = original(...args);
+    const defeated = this.statuses.has(defeatedId());
+    const incapacitation = this.statuses.has(INCAPACITATED);
+    const bleeding = this.statuses.has(BLEEDING);
+    if (!defeated && !incapacitation && !bleeding) return result;
+    const actor = this.parent;
+    const incapacitated = (defeated || bleeding) && actor?.documentName === "Actor" && status(actor, INCAPACITATED)?.active;
+    if (defeated && image) this.img = image;
+    if (defeated && incapacitated) {
+      this.showIcon = CONST.ACTIVE_EFFECT_SHOW_ICON.NEVER;
+    } else if (incapacitation || defeated) {
+      this.showIcon = CONST.ACTIVE_EFFECT_SHOW_ICON.ALWAYS;
+      this.flags.core ??= {};
+      this.flags.core.overlay = true;
+    } else if (incapacitated && bleeding && this.flags.core?.overlay) {
+      this.flags.core.overlay = false;
+    }
+    return result;
+  });
+  Hooks.on("modifyTokenAttribute", ({attribute, value, isDelta, isBar}, updates, actor) => {
+    if (!isBar || attribute !== "wounds" || !creature(actor)) return;
+    const wounds = actor.system.wounds;
+    const requested = isDelta ? wounds.value + value : value;
+    // Let capWounds see the requested value before Foundry's bar clamp.
+    if (requested > wounds.max) updates["system.wounds.value"] = requested;
+  });
+  Hooks.on("preUpdateActor", capWounds);
+  Hooks.on("updateActor", (actor, changes, options, userId) => {
+    if (!creature(actor) || userId !== game.user.id || !actor.isOwner) return;
+    if (options.betterCombatWoundOverflow?.[actor.uuid]) void incapacitate(actor)?.catch(report);
+    else if (foundry.utils.getProperty(changes, "system.wounds.value") === 0) void expireInjuries(actor, true).catch(report);
+  });
+  Hooks.on("swadeIncapacitation", (actor, statuses) => {
+    if (!creature(actor) || !actor.isOwner) return;
+    statuses.length = 0;
+    void incapacitate(actor)?.catch(report);
+    return false;
+  });
+  async function sync(effect, userId, becameActive = false) {
+    const actor = effect.parent;
+    if (actor?.documentName !== "Actor" || !creature(actor) || !effect.statuses.has(INCAPACITATED)
+      || effect.statuses.has(defeatedId()) || effect.flags?.[MODULE_ID]?.stunCharge) return;
+    const active = status(actor, INCAPACITATED)?.active;
+    const defeat = status(actor, defeatedId());
+    const handling = transitions.has(actor.uuid);
+    if ((game.users.activeGM?.id ?? userId) === game.user.id) {
+      await markCombatants(actor, !!active || !!(defeat && (!automated(defeat) || defeat.flags?.[MODULE_ID]?.fatal)));
+    }
+    if (game.user.id !== userId || !actor.isOwner || handling || transitions.has(actor.uuid)) return;
+    if (active) await queue(transitions, actor, async () => {
+      if (!status(actor, INCAPACITATED)?.active) return;
+      await applyIncapacitated(actor);
+      if (!becameActive) return;
+      const dropped = await fallProne(actor);
+      if (actor.isWildcard) await postOutcome(actor, fallParagraph(foundry.utils.escapeHTML(actor.name), dropped));
+    });
+    else if (automated(defeat) && !defeat.flags?.[MODULE_ID]?.fatal) await defeat.delete();
+  }
+  Hooks.on("createActiveEffect", (effect, _options, userId) => { void sync(effect, userId, true).catch(report); });
+  Hooks.on("updateActiveEffect", (effect, changes, _options, userId) => { void sync(effect, userId, changes.disabled === false).catch(report); });
+  Hooks.on("deleteActiveEffect", (effect, _options, userId) => { void sync(effect, userId).catch(report); });
+  Hooks.on("canvasReady", canvas => {
+    if (game.users.activeGM?.id !== game.user.id) return;
+    for (const actor of new Set(canvas.tokens.placeables.map(token => token.actor))) {
+      if (creature(actor) && status(actor, INCAPACITATED)?.active) {
+        void queue(transitions, actor, () => applyIncapacitated(actor)).catch(report);
+      }
+    }
+  });
+  Hooks.on("combatTurnChange", scheduleBleeding);
+  const nativeBleed = game.swade.effectCallbacks.get(BLEEDING);
+  game.swade.effectCallbacks.set(BLEEDING, effect => effect.parent?.isWildcard ? undefined : nativeBleed?.(effect));
+  installInjuryRules();
+}

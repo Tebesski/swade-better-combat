@@ -1,0 +1,109 @@
+{
+  "SWADE": {"BonusDamage": "Bonus Damage"},
+  "TYPES": {"Item": {"swade-better-combat": {"ammunition": "Ammunition", "attachment": "Attachment"}}},
+  "swade-better-combat": {
+    "injuryArmRestricted": "{name} prevents using this item.",
+    "Damage": {
+      "Breakdown": "Damage breakdown",
+      "NoDice": "No dice rolled."
+    },
+    "Incapacitation": {
+      "Stabilisation": "Stabilisation",
+      "critical": "critically failed",
+      "failure": "failed",
+      "success": "succeeded",
+      "raise": "succeeded with a raise",
+      "Fall": "<strong>{name}</strong> is incapacitated and knocked prone.",
+      "FallAndDrop": "<strong>{name}</strong> is incapacitated, drops {items}, and is knocked prone.",
+      "BleedingWithoutInjury": "<strong>{name}</strong> avoids an injury and is <strong>Bleeding Out</strong>.",
+      "InjuryPrevented": "<strong>{name}</strong> avoids an injury.",
+      "HarderToKillSurvived": "<strong>Harder to Kill</strong> rolled {total}. The Wild Card survives and remains Incapacitated.",
+      "HarderToKillFailed": "<strong>Harder to Kill</strong> rolled {total}.",
+      "IncapacitationModifier": "Incapacitation modifier",
+      "BleedingOutModifier": "Bleeding Out modifier",
+      "Deathrattle": "Deathrattle",
+      "DeathrattlePrompt": "Choose a weapon for a final attack against {name}.",
+      "DeclineDeathrattle": "Skip final attack"
+    },
+    "Injury": {
+      "Label": "Injury",
+      "NoDescription": "This table result has no description.",
+      "Assign": "Assign Injury",
+      "Choose": "Choose injury",
+      "Reroll": "Reroll injury",
+      "Duration": "Duration",
+      "AssignedFrom": "Assigns an injury from {name}",
+      "NoChoices": "No matching injuries are available in this table.",
+      "NoLongerActive": "This injury is no longer active.",
+      "ReplaceFailed": "The original injury could not be replaced."
+    },
+    "UI": {
+      "Advancedtargeting_e1a25a0d3a": "Advanced targeting",
+      "Choosetargetsbeforeitemrollsconsumable_100eebe280": "Choose targets before rolling (hold Shift to choose multiple targets).",
+      "Crosshair_8b3214b0ce": "Crosshair",
+      "Useonecrosshairforall_1b48381f6a": "Use one crosshair for all",
+      "Animatecrosshaironhover_25c6e182b8": "Animate crosshair on hover",
+      "Outline_eabbf3abaf": "Outline",
+      "Outlinecolor_375b9bf724": "Outline color",
+      "Range_5de74a81b1": "Range",
+      "61218orspi_b0147236f6": "6/12/18 or @spi",
+      "rollSkill_54151af40b": "rollSkill",
+      "rollAttribute_722362ed79": "rollAttribute",
+      "handleAction_e9ec4dde2a": "handleAction",
+      "handleFormulaAction_c5515a7f3f": "handleFormulaAction",
+      "handleDamageAction_bb6a8a28cb": "handleDamageAction",
+      "handleAdditionalActions_fd8afa85ff": "handleAdditionalActions",
+      "Self_85bc0f9585": "Self",
+      "Target_978354db0c": "Target",
+      "Dockingreticle_c0c5df95f1": "Docking reticle",
+      "Targetcomplete_59488824ae": "Target complete",
+      "Roundtarget_7d610bb8c3": "Round target",
+      "Friendly_397423500c": "Friendly",
+      "Neutral_1c6ac69f1e": "Neutral",
+      "Hostile_b3478c03ae": "Hostile",
+      "Secret_7e32a729b1": "Secret",
+      "neutral_7e2372f411": "neutral",
+      "Advancedtargetingcrosshair_af46fac08e": "Advanced targeting crosshair",
+      "Rangeexpressiontoodeep_587ea9697d": "Range expression too deep.",
+      "Invalidrange_37ef0f0cb3": "Invalid range.",
+      "Unknownrangevalue_4c867e4f5c": "Unknown range value."
+    },
+    "Illumination": {
+      "Title": "Illumination Penalties",
+      "Enable": "Enable",
+      "dim": "Dim",
+      "AmbientDimHint": "Ambient darkness where the Dim penalty begins. Light sources use their configured Bright and Dim radii.",
+      "dark": "Dark",
+      "pitch": "Pitch Dark"
+    },
+    "Recoil": "Recoil",
+    "RunningReload": {
+      "Title": "Reloading on the run",
+      "Attempt": "{actor} is trying to reload {weapon} on the run, and must make an Agility roll to succeed!",
+      "Failure": "No progress was made on the reload."
+    },
+    "Aim": {
+      "Title": "Aim",
+      "PenaltyModifier": "Aim · penalties",
+      "Bonus": "+2 to attack",
+      "Penalties": "Ignore up to 4 in penalties",
+      "TurnOnly": "Aim is available on your turn in combat.",
+      "TargetOne": "Target one other creature before aiming.",
+      "EntireTurn": "Aim requires your entire turn.",
+      "AlreadyAiming": "You are already aiming.",
+      "Reminder": "Use your Aim bonus on your first action. It applies to an attack against the target you aimed at.",
+      "Acknowledge": "Got it"
+    },
+    "TurnActions": {
+      "Setting": "Multi-Action Penalty prompt",
+      "Hint": "Ask how many actions you plan to take at the start of your turn.",
+      "Title": "Plan Your Actions",
+      "Question": "How many actions will {name} take this turn?",
+      "one": "1 Action",
+      "two": "2 Actions (−2)",
+      "three": "3 Actions (−4)"
+    },
+    "WildAttack": "Wild Attack",
+    "TheDrop": "The Drop"
+  }
+}

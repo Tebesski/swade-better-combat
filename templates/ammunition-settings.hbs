@@ -1,0 +1,111 @@
+<section class="standard-form better-combat-ammo-settings{{#if power}} better-combat-power-settings{{/if}}">
+  {{#if power}}
+  <fieldset>
+    <legend>Compatible charges</legend>
+  {{/if}}
+  <div class="better-combat-ammo-drop">
+    <i class="fa-solid fa-box-open" aria-hidden="true"></i> {{dropLabel}}
+  </div>
+  {{#if entries.length}}
+    <ul class="better-combat-ammo-list">
+      {{#each entries}}
+        <li>
+          {{#if uuid}}
+            <a role="link" tabindex="0" data-action="openSupply" data-uuid="{{uuid}}" aria-label="{{name}}"><img src="{{img}}" alt=""></a>
+            <a role="link" tabindex="0" data-action="openSupply" data-uuid="{{uuid}}">{{name}}</a>
+          {{else}}
+            <img src="{{img}}" alt=""><span>{{name}}</span>
+          {{/if}}
+          <a role="button" tabindex="0" data-action="removeSupply" data-key="{{key}}" aria-label="Remove {{name}}" data-tooltip-text="Remove">
+            <span aria-hidden="true">×</span>
+          </a>
+        </li>
+      {{/each}}
+    </ul>
+  {{/if}}
+  {{#if power}}
+    {{#unless entries.length}}<p class="hint">Any charge is compatible until you add one.</p>{{/unless}}
+  </fieldset>
+  {{#unless chargesOnly}}
+  <label class="better-combat-toggle"><input type="checkbox" name="requiresPower" {{checked requiresPower}}> Requires a charge to function</label>
+    {{#each rows}}
+      <details class="better-combat-powered-action" data-power-action="{{id}}" data-open-key="{{id}}" {{#if open}}open{{/if}}>
+        <summary>{{name}}</summary>
+        <div class="better-combat-power-fields standard-form">
+        <label class="form-group stacked"><span>Name</span><input type="text" name="name" value="{{name}}" required></label>
+        <div class="better-combat-charge-timing{{#if spends}} spends{{/if}}">
+          <label class="form-group stacked"><span>Charge use</span><select name="mode">{{selectOptions ../modes selected=mode}}</select></label>
+          {{#if spends}}<label class="form-group stacked"><span>Charges per use</span><input type="number" name="cost" min="{{#if legacy}}0{{else}}1{{/if}}" step="1" value="{{cost}}" required></label>{{/if}}
+        </div>
+        <div class="better-combat-power-columns">
+          <label class="form-group stacked"><span>Trigger</span><select name="trigger">{{selectOptions types selected=trigger}}</select></label>
+          {{#if named}}<label class="form-group stacked"><span>Item Action</span><select name="action">{{selectOptions choices selected=action}}</select></label>{{/if}}
+        </div>
+        <label class="form-group stacked"><span>Charge type</span><select name="pack">{{selectOptions supply selected=pack}}</select></label>
+        <div class="better-combat-power-sounds">
+          <label class="form-group stacked"><span>SFX on Charge</span><file-picker type="audio" name="soundCharge" value="{{soundCharge}}" placeholder="charge*.ogg"></file-picker></label>
+          <label class="form-group stacked"><span>SFX on Uncharge</span><file-picker type="audio" name="soundUncharge" value="{{soundUncharge}}" placeholder="uncharge*.ogg"></file-picker></label>
+          <label class="form-group stacked"><span>SFX on Use</span><file-picker type="audio" name="soundUse" value="{{soundUse}}" placeholder="use*.ogg"></file-picker></label>
+        </div>
+        <div class="better-combat-power-toggles">
+          <label class="better-combat-toggle"><input type="checkbox" name="automatic" {{checked automatic}}> Automatic charge use</label>
+          <label class="better-combat-toggle"><input type="checkbox" name="burnout" {{checked burnout}}> Burns out on a natural 1</label>
+          {{#unless enabled}}<label class="better-combat-toggle"><input type="checkbox" name="enabled"> Enable this action</label>{{/unless}}
+        </div>
+        {{#each behaviors}}
+          <details class="better-combat-powered-behavior" data-power-behavior="{{id}}" data-open-key="{{id}}" {{#if open}}open{{/if}}>
+            <summary>{{label}}</summary>
+            <div class="better-combat-power-fields standard-form">
+            <div class="better-combat-behavior-toolbar">
+              <label class="form-group stacked"><span>Behaviour type</span><select name="type">{{selectOptions available selected=type}}</select></label>
+              <button type="button" class="icon" data-action="removeBehavior" data-action-id="{{../id}}" data-behavior-id="{{id}}" aria-label="Remove behaviour" data-tooltip="Remove behaviour"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+            </div>
+            {{#if text}}<label class="form-group stacked"><span>{{text}}</span><textarea name="value" rows="2">{{value}}</textarea></label>{{/if}}
+            {{#if number}}<label class="form-group stacked"><span>Modifier</span><input type="number" name="value" step="1" value="{{value}}"></label>{{/if}}
+            {{#if flags}}<label class="form-group stacked"><span>Flags</span><input type="text" name="value" value="{{value}}" placeholder="Comma-separated flags"></label>{{/if}}
+            {{#if range}}<label class="form-group stacked"><span>Range</span><input type="text" name="value" value="{{value}}" placeholder="3/6/12 or Reach+1"></label>{{/if}}
+            {{#if damage}}
+              <div class="better-combat-power-columns">
+                <label class="form-group stacked"><span>Damage change</span><select name="mode">{{selectOptions damageModes selected=mode}}</select></label>
+                {{#if raiseDie}}
+                  <label class="form-group stacked"><span>Raise die</span><select name="value">{{selectOptions raiseDice selected=value}}</select></label>
+                {{else if dieSteps}}
+                  <label class="form-group stacked"><span>Die steps</span><input type="number" name="value" step="1" value="{{value}}" placeholder="1 or -1"></label>
+                {{else}}
+                  <label class="form-group stacked"><span>Damage formula</span><input type="text" name="value" value="{{value}}" placeholder="@str+d8 or +1d6"></label>
+                {{/if}}
+              </div>
+            {{/if}}
+            {{#if rolls}}
+              <div class="better-combat-power-columns">
+                <label class="form-group stacked"><span>Trait</span><input type="text" name="trait" value="{{trait}}" placeholder="Vigor"></label>
+                <label class="form-group stacked"><span>Target number</span><input type="number" name="tn" min="1" value="{{tn}}" placeholder="4"></label>
+              </div>
+            {{/if}}
+            {{#if recipientOptions}}<label class="form-group stacked"><span>Recipient</span><select name="recipient">{{selectOptions recipientOptions selected=recipient}}</select></label>{{/if}}
+            {{#if drop}}
+              <div class="better-combat-power-reference" data-power-drop>
+                {{#if link}}
+                  <button type="button" data-action="openSupply" data-uuid="{{link.uuid}}">{{#if link.img}}<img src="{{link.img}}" alt="">{{/if}}{{link.name}}</button>
+                  <button type="button" class="icon" data-action="clearPowerReference" aria-label="Remove {{drop}}" data-tooltip="Remove {{drop}}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                  <input type="hidden" name="uuid" data-power-reference="{{drop}}" value="{{uuid}}">
+                {{else}}
+                  <label class="form-group stacked"><span>{{drop}}</span><input type="text" name="uuid" data-power-reference="{{drop}}" value="{{uuid}}" placeholder="Drop a {{drop}} or paste its UUID"></label>
+                {{/if}}
+              </div>
+            {{/if}}
+            {{#if canCondition}}<label class="form-group stacked"><span>Condition</span><select name="condition">{{selectOptions ../../conditions selected=condition}}</select></label>{{/if}}
+            </div>
+          </details>
+        {{/each}}
+        <div class="better-combat-power-controls">
+          <button type="button" data-action="addBehavior" data-action-id="{{id}}"><i class="fa-solid fa-plus"></i> Add behaviour</button>
+          <button type="button" class="icon" data-action="removePoweredAction" data-action-id="{{id}}" aria-label="Remove action" data-tooltip="Remove action"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+        </div>
+        </div>
+      </details>
+    {{/each}}
+    <button type="button" data-action="addPoweredAction"><i class="fa-solid fa-plus"></i> Add powered action</button>
+  {{/unless}}
+  {{/if}}
+</section>

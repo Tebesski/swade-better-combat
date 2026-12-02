@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {extractionLimit, freeAttackReach, installReactions, movementOpportunities} from "../scripts/reactions.mjs";
+
+globalThis.game = {i18n: {localize: () => "Reach"}};
+
+const scene = {grid: {isGridless: true, size: 100, distance: 1}};
+const encounter = {};
+const sword = {type: "weapon", isReadied: true, system: {isMelee: true, range: "Reach+1"}};
+const edge = (name, id = "") => ({name, system: {swid: id}});
+const token = (uuid, x, disposition, {weapons = [], edges = [], statuses = [], defeated = false} = {}) => ({
+  uuid, x, y: 0, parent: scene, disposition, combatant: {isDefeated: defeated, token: {uuid}, parent: encounter},
+  actor: {uuid, type: "npc", statuses: new Set(statuses), itemTypes: {edge: edges, weapon: weapons}},
+  getSize: () => ({width: 100, height: 100})
+});
+
+test("voluntary exits and First Strike entries follow the entire path and the defender's reach", () => {
+  const mover = token("runner", 0, 1);
+  const guard = token("guard", 0, -1, {weapons: [sword]});
+  const ambush = token("ambush", 500, -1, {weapons: [sword], edges: [edge("First Strike")]});
+  const ally = token("ally", 500, 1, {weapons: [sword], edges: [edge("First Strike")]});
+  const tokens = [mover, guard, ambush, ally];
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, [{x: 100, y: 0}], tokens), {entries: [], exits: []});
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, [{x: 900, y: 0}], tokens),
+    {entries: [ambush], exits: [guard, ambush]});
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, [{x: 800, y: 0, action: "push"}], tokens),
+    {entries: [], exits: []});
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, [{x: 800, y: 0, action: "teleport"}], tokens,
+    {teleport: {teleport: true}}), {entries: [], exits: []});
+});
+
+test("free attacks require an eligible reactor and Extraction recognizes both Edge versions", () => {
+  const weapon = {...sword, system: {...sword.system, swid: "unarmed", range: ""}};
+  for (const status of ["shaken", "stunned", "bound", "incapacitated"]) {
+    assert.equal(freeAttackReach(token(status, 0, -1, {weapons: [sword], statuses: [status]})), 0);
+  }
+  assert.equal(freeAttackReach(token("defeated", 0, -1, {weapons: [sword], defeated: true})), 0);
+  assert.equal(freeAttackReach(token("unarmed", 0, -1, {weapons: [weapon]})), 0);
+  assert.equal(freeAttackReach(token("martial", 0, -1, {edges: [edge("Martial Artist")]})), 1);
+  assert.equal(freeAttackReach(token("claws", 0, -1, {weapons: [{...weapon, isReadied: false,
+    system: {...weapon.system, isNaturalWeapon: true}}]})), 1);
+  assert.equal(extractionLimit(token("extra", 0, 1).actor), 0);
+  assert.equal(extractionLimit(token("edge", 0, 1, {edges: [edge("Extraction")]}).actor), 1);
+  assert.equal(extractionLimit(token("improved", 0, 1, {edges: [edge("Improved Extraction")]}).actor), 3);
+});
+
+test("Reach and Reach+N extend withdrawal and First Strike beyond adjacency, including a powered range override", () => {
+  const gridded = {grid: {size: 100, distance: 1, getCenterPoint: x => x, measurePath: ([a, b]) => ({distance: Math.abs(a - b)})}};
+  const onGrid = value => ({...value, parent: gridded, getOccupiedGridSpaceOffsets(position) {
+    return [Math.round((position.x ?? this.x) / 100)];
+  }});
+  const mover = onGrid(token("mover", 100, 1));
+  for (const [range, spaces] of [["", 1], ["Reach", 2], ["Reach+1", 3], ["Reach+2", 4]]) {
+    const weapon = {...sword, system: {...sword.system, range}};
+    const reactor = onGrid(token("reactor", 0, -1, {weapons: [weapon], edges: [edge("First Strike")]}));
+    assert.equal(freeAttackReach(reactor), spaces);
+    const boundary = {x: spaces * 100, y: 0}, beyond = {x: boundary.x + 100, y: 0};
+    assert.deepEqual(movementOpportunities(mover, {x: 100, y: 0}, [boundary], [reactor]), {entries: [], exits: []});
+    assert.deepEqual(movementOpportunities(mover, boundary, [beyond], [reactor]), {entries: [], exits: [reactor]});
+    assert.deepEqual(movementOpportunities(mover, beyond, [boundary], [reactor]), {entries: [reactor], exits: []});
+  }
+  const powered = {...sword, getFlag: () => ({powered: true, pack: {charge: 1, profile: {capacity: 1}},
+    poweredActions: [{id: "long", trigger: "attack", automatic: false, armed: true, cost: 1,
+      behaviors: [{type: "range", value: "Reach+3"}]}]})};
+  assert.equal(freeAttackReach(token("charged", 0, -1, {weapons: [powered]})), 5);
+});
+
+test("movement skips distant token footprints and reuses nearby footprints", () => {
+  const calls = new Map();
+  const gridded = {grid: {size: 100, distance: 1, getCenterPoint: x => x,
+    measurePath: ([a, b]) => ({distance: Math.abs(a - b)})}};
+  const onGrid = value => ({...value, parent: gridded, getOccupiedGridSpaceOffsets(position) {
+    calls.set(this.uuid, (calls.get(this.uuid) ?? 0) + 1);
+    return [Math.round((position.x ?? this.x) / 100)];
+  }});
+  const mover = onGrid(token("mover", 0, 1));
+  const adjacent = onGrid(token("near", 100, -1, {weapons: [sword]}));
+  const firstStrike = onGrid(token("first", 600, -1, {weapons: [sword], edges: [edge("First Strike")]}));
+  const distant = Array.from({length: 100}, (_, index) => onGrid(token("distant-" + index, 3000 + index * 100, -1, {weapons: [sword]})));
+  const result = movementOpportunities(mover, {x: 0, y: 0}, [{x: 800, y: 0}], [adjacent, ...distant, firstStrike]);
+  assert.deepEqual(result, {entries: [firstStrike], exits: [adjacent]});
+  assert.equal(calls.size, 3);
+  assert.equal(calls.get(adjacent.uuid), 1);
+  assert.equal(calls.get(firstStrike.uuid), 1);
+  assert.ok(calls.get(mover.uuid) <= 17);
+});
+
+test("movement ignores either incapacitated token and requires the same encounter", () => {
+  const mover = token("mover", 0, 1);
+  const guard = token("guard", 100, -1, {weapons: [sword]});
+  const check = () => movementOpportunities(mover, {x: 0, y: 0}, [{x: 800, y: 0}], [guard]).exits;
+  assert.deepEqual(check(), [guard]);
+  for (const participant of [mover, guard]) {
+    const combatant = participant.combatant;
+    for (const invalid of [null, {...combatant, parent: {}}, {...combatant, isIncapacitated: true},
+      {...combatant, token: {uuid: "other-token"}}]) {
+      participant.combatant = invalid;
+      assert.deepEqual(check(), []);
+    }
+    participant.combatant = combatant;
+    participant.actor.statuses.add("incapacitated");
+    assert.deepEqual(check(), []);
+    participant.actor.statuses.clear();
+  }
+});
+
+test("Counterattack posts only when both tokens can participate in the encounter", async () => {
+  const hooks = {}, posts = [];
+  globalThis.Hooks = {on: (event, handler) => { hooks[event] = handler; }};
+  globalThis.CONFIG = {queries: {}};
+  const gm = {id: "gm", isGM: true};
+  Object.assign(game, {user: gm, users: {activeGM: gm}, settings: {get: () => true}, modules: new Map()});
+  const attacker = token("attacker", 0, 1);
+  const defender = token("defender", 100, -1, {weapons: [sword], edges: [edge("Counterattack")]});
+  const docs = new Map([[attacker.uuid, attacker], [defender.uuid, defender]]);
+  globalThis.foundry = {utils: {escapeHTML: value => value, fromUuidSync: uuid => docs.get(uuid)}};
+  globalThis.ChatMessage = {create: async data => posts.push(data)};
+  installReactions();
+  let id = 0;
+  const miss = async () => {
+    const attack = {id: ++id, fighting: true, kind: "melee", sourceTokenUuid: attacker.uuid, targets: [{uuid: defender.uuid, tn: 4}]};
+    hooks.createChatMessage({whisper: [], isContentVisible: true, significantRoll: {total: 2, terms: [{}]},
+      getFlag: (_scope, key) => key === "attack" ? attack : undefined});
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  for (const participant of [attacker, defender]) {
+    participant.actor.statuses.add("incapacitated");
+    await miss();
+    participant.actor.statuses.clear();
+    const combatant = participant.combatant;
+    participant.combatant = null;
+    await miss();
+    participant.combatant = combatant;
+  }
+  assert.equal(posts.length, 0);
+  await miss();
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].content, /Counterattack/);
+});

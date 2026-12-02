@@ -1,0 +1,169 @@
+import {MODULE_ID, report} from "./shared.mjs";
+import {ammoChoices, ammoState, ammoStockSnapshot, isCombatSupply, reloadAmmo, supplyFits, unloadAmmo, usesBetterCombatAmmo, whole} from "./equipment.mjs";
+import {supplySummary} from "./supply-view.mjs";
+import {attachedItems} from "./attachments.mjs";
+
+const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
+const windows = new WeakMap();
+
+export function canManageAmmo(item) {
+  return !!(item?.isOwner && item.actor?.isOwner && usesBetterCombatAmmo(item)
+    && (whole(item.system.shots) || ammoState(item).rounds));
+}
+
+class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
+  static DEFAULT_OPTIONS = {
+    classes: ["better-combat-ammo-window"], position: {width: 420},
+    actions: {
+      apply() { return this.apply(false).catch(report); },
+      eject() { return this.apply(true).catch(report); }
+    }
+  };
+  static PARTS = {main: {template: `modules/${MODULE_ID}/templates/ammunition-manager.hbs`}};
+
+  get title() { return `${this.item.name} · Manage ammunition`; }
+
+  resetSelection() {
+    this.variant = null;
+    this.amount = null;
+  }
+
+  async _prepareContext() {
+    this.attachmentIds = new Set(attachedItems(this.item).map(item => item.id));
+    const state = ammoState(this.item);
+    const {rounds, profile, magazine} = state;
+    const loaded = ammoStockSnapshot(state);
+    const capacity = whole(this.item.system.shots);
+    const {variant} = loaded;
+    const stock = ammoChoices(this.item, {includeBlocked: true});
+    const loadable = stock.filter(choice => !choice.exceedsLimit);
+    this.supplyIds = new Set(stock.flatMap(choice => choice.sources.map(source => source.id)));
+    const selected = loadable.find(choice => choice.key === this.variant) ?? loadable.find(choice => choice.variant === variant) ?? loadable[0];
+    const topUp = !magazine && !selected?.magazine && selected?.variant === variant;
+    const maximum = selected?.magazine ? selected.rounds
+      : Math.max(0, Math.min(selected?.reserve ?? 0, capacity - (topUp ? rounds : 0)));
+    const fixedAmount = selected?.magazine;
+    const canEject = !!(rounds || magazine);
+    const canApply = maximum > 0 && !(rounds && !profile);
+    const amount = this.amount == null ? maximum : this.amount === "" ? "" : Math.min(maximum, Number(this.amount));
+    this.preview = {loaded, selected, maximum, fixedAmount, canApply, canEject};
+    const changes = supplySummary(selected?.profile);
+    const loadedName = profile?.name ?? (rounds ? "Untyped rounds" : "Empty");
+    const choices = stock.map(choice => ({key: choice.key, name: choice.profile.name, selected: choice === selected, blocked: choice.exceedsLimit,
+        stockLabel: choice.magazine ? `${choice.rounds}/${choice.capacity} charges${choice.quantity > 1 ? ` ×${choice.quantity}` : ""}`
+          : `${choice.reserve} available`}));
+    return {rounds, capacity, loadedName, canEject, canPick: stock.length > 1 || choices.some(choice => choice.blocked), hasLoadable: !!selected,
+      choices,
+      maximum, amount, changes, fixedAmount, canApply,
+      note: canApply ? "" : rounds && !profile ? "Eject the untyped rounds to reload."
+        : !capacity ? "Set the magazine capacity on the weapon sheet."
+          : !selected ? (stock.length ? "" : "No compatible ammunition in reserve.")
+            : loadable.length > 1 ? "The magazine is full. Choose other ammunition to switch types." : "The magazine is full."};
+  }
+
+  async _onFirstRender(context, options) {
+    await super._onFirstRender(context, options);
+    const refresh = item => {
+      if (this.busy || this.refreshFrame !== undefined || item?.actor?.uuid !== this.item.actor?.uuid) return;
+      if (item.uuid !== this.item.uuid && !this.attachmentIds.has(item.id) && item.getFlag(MODULE_ID, "mountedTo") !== this.item.id
+        && !this.supplyIds.has(item.id) && !supplyFits(this.item, item) && !(isCombatSupply(item) && item.name === this.item.system.ammo)) return;
+      this.refreshFrame = requestAnimationFrame(() => {
+        this.refreshFrame = undefined;
+        if (this.rendered && !this.busy) {
+          const focused = this.element.ownerDocument.activeElement;
+          this.restoreAmountFocus = focused?.matches('[name="rounds"]') && this.element.contains(focused);
+          this.restoreVariantFocus = focused?.matches('[name="variant"]') && this.element.contains(focused);
+          void this.render().catch(report);
+        }
+      });
+    };
+    this.inventoryHooks = ["createItem", "updateItem", "deleteItem"].map(event => [event, Hooks.on(event, item => {
+      if (item.uuid === this.item.uuid && event === "deleteItem") return void this.close().catch(report);
+      refresh(item);
+    })]);
+    for (const event of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+      this.inventoryHooks.push([event, Hooks.on(event, effect => {
+        if (isCombatSupply(effect.parent)) refresh(effect.parent);
+      })]);
+    }
+  }
+
+  async _onRender(context, options) {
+    await super._onRender(context, options);
+    this.element.querySelector('[name="variant"]')?.addEventListener("change", event => {
+      this.variant = event.target.value;
+      this.amount = null;
+      this.restoreVariantFocus = true;
+      void this.render().catch(report);
+    });
+    const amount = this.element.querySelector('[name="rounds"]');
+    amount?.addEventListener("input", event => { this.amount = event.target.value; });
+    const variant = this.element.querySelector('[name="variant"]:enabled');
+    if (this.restoreAmountFocus) (amount ?? variant)?.focus({preventScroll: true});
+    if (this.restoreVariantFocus) (variant ?? amount)?.focus({preventScroll: true});
+    if (this.focusEject) this.element.querySelector('[data-action="eject"]')?.focus();
+    this.focusEject = false;
+    this.restoreAmountFocus = false;
+    this.restoreVariantFocus = false;
+  }
+
+  async _onClose(options) {
+    for (const [event, id] of this.inventoryHooks ?? []) Hooks.off(event, id);
+    cancelAnimationFrame(this.refreshFrame);
+    this.refreshFrame = undefined;
+    this.operation?.resolve(false);
+    this.operation = null;
+    await super._onClose(options);
+  }
+
+  async apply(unloading) {
+    if (this.busy || !canManageAmmo(this.item)) return;
+    const {loaded, selected, fixedAmount, maximum, canApply, canEject} = this.preview;
+    const field = this.element.querySelector('[name="rounds"]');
+    if (unloading ? !canEject : !canApply || (!fixedAmount && !field?.reportValidity())) return;
+    const amount = unloading ? Infinity : fixedAmount ? maximum : field.valueAsNumber;
+    this.busy = true;
+    const button = this.element.querySelector(`[data-action="${unloading ? "eject" : "apply"}"]`);
+    button.disabled = true;
+    try {
+      const discardUntyped = unloading && loaded.variant === null;
+      if (discardUntyped && !await DialogV2.confirm({
+        window: {title: "Discard untyped rounds?"},
+        content: "<p>Untyped rounds have no inventory stack to return to.</p>", rejectClose: false
+      })) return;
+      const changed = unloading ? await unloadAmmo(this.item, {amount, discardUntyped, loaded})
+        : await reloadAmmo(this.item, selected.sources[0].id, amount, {loaded, variant: selected.variant, exact: true});
+      if (changed === false) ui.notifications.warn("The loaded ammunition or reserve changed. Review the updated amounts.");
+      else if (changed) {
+        this.operation?.resolve(true);
+        this.operation = null;
+        this.resetSelection();
+        if (!unloading && this.rendered) await this.close();
+      }
+    } finally {
+      this.busy = false;
+      if (this.rendered) await this.render();
+    }
+  }
+}
+
+export async function openAmmunitionManager(item, mode = "reload") {
+  if (!canManageAmmo(item)) return false;
+  let app = windows.get(item);
+  if (!app) {
+    app = new AmmunitionManager();
+    app.item = item;
+    windows.set(item, app);
+  }
+  if (!app.rendered) app.resetSelection();
+  app.focusEject = mode === "unload";
+  const operation = app.operation ??= Promise.withResolvers();
+  try {
+    await app.render({force: true});
+  } catch (error) {
+    operation.resolve(false);
+    if (app.operation === operation) app.operation = null;
+    throw error;
+  }
+  return operation.promise;
+}

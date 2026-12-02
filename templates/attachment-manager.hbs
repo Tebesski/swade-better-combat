@@ -1,0 +1,42 @@
+<section class="standard-form better-combat-attachment-manager">
+  {{#*inline "mountedItem"}}
+    <button type="button" class="better-combat-attachment-link" data-action="open" data-item-id="{{item.id}}" data-tooltip-text="{{item.name}}">
+      <img src="{{item.img}}" alt=""><span>{{item.name}}</span>
+    </button>
+  {{/inline}}
+  {{#each slots}}
+    <div class="better-combat-attachment-row" data-slot-type="{{type}}" data-slot-index="{{index}}" data-slot-occupant="{{item.id}}">
+      <span class="better-combat-attachment-label">{{label}}</span>
+      {{#if item}}
+        {{> mountedItem}}
+        {{#if ../editable}}
+          <button type="button" class="icon" data-action="pick" data-slot-label="{{label}}" aria-label="Choose attachment for {{label}}" aria-haspopup="dialog" aria-expanded="false" data-tooltip-text="Choose attachment">
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </button>
+          <button type="button" class="icon" data-action="remove" data-item-id="{{item.id}}" aria-label="Remove {{item.name}}" data-tooltip-text="Remove attachment">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        {{/if}}
+      {{else}}
+        <button type="button" class="better-combat-attachment-drop" data-action="pick" data-slot-label="{{label}}" aria-label="Choose attachment for {{label}}" aria-haspopup="dialog" aria-expanded="false" {{#unless ../editable}}disabled{{/unless}}>
+          <i class="fa-solid fa-plus" aria-hidden="true"></i> Empty
+        </button>
+      {{/if}}
+    </div>
+  {{else}}
+    <p class="hint">No attachment slots configured.</p>
+  {{/each}}
+  {{#each overflow}}
+    <div class="better-combat-attachment-row">
+      <span class="better-combat-attachment-label">{{label}}</span>
+      {{> mountedItem}}
+      {{#if ../editable}}
+        <button type="button" class="icon" data-action="remove" data-item-id="{{item.id}}" aria-label="Remove {{item.name}}">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      {{/if}}
+    </div>
+  {{/each}}
+  {{#if showDrop}}<p class="hint" data-attachment-drop>Click a slot to equip from inventory. You can also drop an attachment into a slot.</p>{{/if}}
+  {{#if isGM}}<button type="button" data-action="slots">Configure slots</button>{{/if}}
+</section>

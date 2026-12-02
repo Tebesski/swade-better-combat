@@ -1,0 +1,121 @@
+{{#*inline "actionInputs"}}
+  <div data-attachment-action class="better-combat-attachment-action">
+    <label><span>Name</span><input type="text" data-field="name" value="{{name}}"></label>
+    <label><span>Type</span><select data-field="type">
+      {{#each types}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{value}}</option>{{/each}}
+    </select></label>
+    <label><span>Trait or damage formula</span><input type="text" data-field="override" value="{{override}}"></label>
+    <label><span>Modifier</span><input type="text" data-field="modifier" value="{{modifier}}"></label>
+    <label><span>Range</span><input type="text" data-field="range" value="{{range}}"></label>
+    <label><span>Dice</span><input type="number" data-field="dice" value="{{dice}}" min="1" step="1"></label>
+    <label><span>Rounds used</span><input type="number" data-field="resourcesUsed" value="{{resourcesUsed}}" min="0" step="1"></label>
+    <label><span>Macro UUID</span><input type="text" data-field="uuid" value="{{uuid}}"></label>
+    <button type="button" data-action="removeAction" aria-label="Remove action" data-tooltip="Remove action"><i class="fa-solid fa-xmark"></i></button>
+  </div>
+{{/inline}}
+<section class="standard-form better-combat-ammo-sheet-body better-combat-attachment-body">
+  <fieldset {{#unless editable}}disabled{{/unless}}>
+    <div class="better-combat-ammo-sheet-heading">
+      <img class="profile-img" src="{{item.img}}" alt="" {{#if editable}}data-action="editImage" data-edit="img"{{/if}}>
+      <input type="text" name="name" value="{{item.name}}" required aria-label="Name">
+    </div>
+    <details {{#if description}}open{{/if}}>
+      <summary>Description</summary>
+      {{#if editable}}
+        <prose-mirror name="system.description" value="{{system.description}}" data-document-uuid="{{item.uuid}}">{{{description}}}</prose-mirror>
+      {{else}}
+        {{{description}}}
+      {{/if}}
+    </details>
+    <div class="better-combat-ammo-sheet-grid">
+      <label class="form-group"><span>Attachment type</span><input type="text" name="flags.swade-better-combat.attachment.slot" value="{{slot}}" list="{{item.id}}-attachment-types" {{#if mounted}}readonly{{/if}} required></label>
+      <datalist id="{{item.id}}-attachment-types">{{#each slots}}<option value="{{this}}">{{/each}}</datalist>
+      <label class="form-group"><span>Weight</span><input type="number" min="0" step="any" name="system.weight" value="{{system.weight}}"></label>
+      <label class="form-group"><span>Price</span><input type="number" min="0" step="any" name="system.price" value="{{system.price}}"></label>
+      <label class="form-group"><span>Quantity</span><input type="number" min="1" step="1" name="system.quantity" value="{{system.quantity}}"></label>
+    </div>
+    <label class="form-group"><span>Flags</span><input type="text" name="flags.swade-better-combat.attachment.flags" value="{{flags}}" placeholder="Separate flags with commas"></label>
+    <details class="better-combat-attachment-overrides">
+      <summary>Equipment overrides</summary>
+      <label class="form-group">
+        <span>Modify Recoil</span>
+        <input type="number" step="1" name="flags.swade-better-combat.attachment.recoil" value="{{recoil}}" placeholder="0" {{#unless editable}}disabled{{/unless}}>
+      </label>
+    {{#each groups}}
+    <details>
+      <summary>{{label}}</summary>
+      <div class="better-combat-ammo-sheet-grid">
+        {{#each stats}}
+          <label class="form-group"><span>{{label}}</span>
+            {{#if options}}
+              <select name="flags.swade-better-combat.attachment.stats.{{key}}">
+                {{#each options}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            {{else}}
+              <input type="{{type}}" name="flags.swade-better-combat.attachment.stats.{{key}}" value="{{value}}" placeholder="Inherit">
+            {{/if}}
+          </label>
+        {{/each}}
+      </div>
+    </details>
+    {{/each}}
+    <details>
+      <summary>Range penalty adjustments</summary>
+      <div class="better-combat-ammo-sheet-grid">{{#each bands}}
+        <label class="form-group"><span>{{key}}</span><input type="number" name="flags.swade-better-combat.attachment.penalties.{{key}}" value="{{value}}"></label>
+      {{/each}}</div>
+    </details>
+    <details>
+      <summary>Possible templates</summary>
+      <div class="better-combat-ammo-sheet-grid">{{#each shapes}}
+        <label class="form-group"><span>{{label}}</span>
+          <select name="flags.swade-better-combat.attachment.templates.{{key}}">
+            {{#each options}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+          </select>
+        </label>
+      {{/each}}</div>
+    </details>
+    </details>
+    <details data-attachment-effects {{#if hasEffects}}open{{/if}}>
+      <summary>Apply effect</summary>
+      {{#if editable}}<div class="better-combat-ammo-drop"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Drop an effect here</div>{{/if}}
+      <div data-attachment-effect-rows>{{{effectRows}}}</div>
+    </details>
+    <details>
+      <summary>Actions</summary>
+      <div data-action-list>{{#each actions}}{{> actionInputs}}{{/each}}</div>
+      {{#if editable}}<button type="button" data-action="addAction">Add action</button>{{/if}}
+      <template data-attachment-action-template>{{> actionInputs newAction}}</template>
+    </details>
+    <details>
+      <summary>Weapon attack SFX</summary>
+      <div class="better-combat-sfx-fields">
+        {{#each weaponSounds}}
+          <label class="form-group stacked">
+            <span>{{label}}</span>
+            <file-picker type="audio" name="flags.swade-better-combat.attachment.weaponSounds.{{key}}" value="{{value}}" placeholder="Inherit from weapon" {{#unless ../editable}}disabled{{/unless}}></file-picker>
+          </label>
+        {{/each}}
+      </div>
+    </details>
+    <details>
+      <summary>Toggleable</summary>
+      <div class="better-combat-sfx-fields">
+        <label class="better-combat-toggle"><input type="checkbox" name="flags.swade-better-combat.attachment.toggleable" {{checked toggleable}} {{#unless editable}}disabled{{/unless}}> Toggleable</label>
+        <div class="better-combat-laser-settings">
+          <label class="better-combat-toggle"><input type="checkbox" name="flags.swade-better-combat.attachment.laser.enabled" {{checked laser.enabled}} {{#unless editable}}disabled{{/unless}}> Laser sight</label>
+          <input type="color" name="flags.swade-better-combat.attachment.laser.color" value="{{laserColor}}" aria-label="Laser sight colour" {{#unless editable}}disabled{{/unless}}>
+        </div>
+        <label class="form-group stacked">
+          <span>Toggle on SFX</span>
+          <file-picker type="audio" name="flags.swade-better-combat.attachment.toggleSounds.on" value="{{toggleSounds.on}}" placeholder="assets/sfx/on*.ogg" {{#unless editable}}disabled{{/unless}}></file-picker>
+        </label>
+        <label class="form-group stacked">
+          <span>Toggle off SFX</span>
+          <file-picker type="audio" name="flags.swade-better-combat.attachment.toggleSounds.off" value="{{toggleSounds.off}}" placeholder="assets/sfx/off*.ogg" {{#unless editable}}disabled{{/unless}}></file-picker>
+        </label>
+      </div>
+    </details>
+  </fieldset>
+  {{#if editable}}<footer class="better-combat-attachment-footer"><button type="submit">Save</button></footer>{{/if}}
+</section>

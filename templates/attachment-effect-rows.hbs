@@ -1,0 +1,11 @@
+<ul class="better-combat-ammo-list better-combat-attachment-effect-list">
+  {{#each effects}}
+    <li>
+      <a role="link" tabindex="0" data-action="openAttachmentEffect" data-effect-id="{{id}}" aria-label="Open {{name}}"><img src="{{img}}" alt=""></a>
+      <a role="link" tabindex="0" data-action="openAttachmentEffect" data-effect-id="{{id}}">{{name}}</a>
+      {{#if ../editable}}
+        <a role="button" tabindex="0" class="better-combat-attachment-effect-remove" data-action="removeAttachmentEffect" data-effect-id="{{id}}" aria-label="Remove {{name}}" data-tooltip-text="Remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i></a>
+      {{/if}}
+    </li>
+  {{/each}}
+</ul>

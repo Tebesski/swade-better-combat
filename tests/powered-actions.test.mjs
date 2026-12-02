@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {legacyPoweredActions, poweredActionAvailability, poweredDamageFormula, poweredOutcomeMatches, poweredRollChanges, selectPoweredActions} from "../scripts/powered-actions.mjs";
+
+const rule = (id, overrides = {}) => ({id, name: id, trigger: "attack", mode: "spend", cost: 1, behaviors: [], ...overrides});
+const gear = (poweredActions, overrides = {}) => ({poweredActions, pack: {charge: 5, profile: {capacity: 5, duration: 0, code: "cell"}}, ...overrides});
+
+test("powered actions add their costs, honor pack types and reserve successful attack costs", () => {
+  const attack = rule("attack", {cost: 2}), timed = rule("timed", {mode: "continuous"});
+  const wrongPack = rule("other", {pack: "other"}), hit = rule("hit", {cost: 2, trigger: "successful-attack"});
+  const overBudget = rule("large", {cost: 2}), named = rule("special", {trigger: "action", action: "rapid", burnout: true});
+  const data = gear([attack, timed, wrongPack, hit, overBudget, named]);
+  const state = selectPoweredActions(data, "rapid", "attack", true);
+  assert.deepEqual(state.rules, [attack, hit, named]);
+  assert.equal(state.cost, 3);
+  assert.equal(state.hitCost, 2);
+  assert.equal(state.burnout, true);
+  assert.equal(selectPoweredActions(data, "rapid", "attack", false).allowed, false);
+  assert.deepEqual(selectPoweredActions({...data, automaticDisabled: true}, "rapid", "attack", true).rules, [named]);
+  const cell = {...data.pack, profile: {...data.pack.profile, duration: 3600}};
+  assert.deepEqual(selectPoweredActions({...data, pack: cell}, "rapid", "attack", true).rules, [attack, timed, hit, named]);
+});
+
+test("powered damage keeps Strength, applies formula changes in order, and gates outcomes after damage", () => {
+  const changes = poweredRollChanges([rule("capacitor", {behaviors: [
+    {type: "damage", mode: "replace", value: "@str+2d6x"}, {type: "damage", mode: "step", value: 2},
+    {type: "damage", mode: "add", value: "-1d4"}, {type: "damage", mode: "raise", value: 8},
+    {type: "ap", value: 2}, {type: "ap", value: 1}, {type: "heavy"}, {type: "flags", value: "Spark, Electric"}
+  ]})]);
+  assert.equal(poweredDamageFormula("1d4", changes), "@str+2d10x-1d4");
+  assert.deepEqual([changes.ap, changes.heavy, changes.raiseDie, changes.flags], [3, true, 8, ["spark", "electric"]]);
+  assert.equal(poweredOutcomeMatches({condition: "wounded"}, {shaken: true, wounds: 0}), false);
+  assert.equal(poweredOutcomeMatches({condition: "shaken"}, {shaken: true, wounds: 0}), true);
+  assert.equal(poweredOutcomeMatches({condition: "wounded"}, {shaken: false, wounds: 2}), true);
+});
+
+test("the builder retains existing automatic and per-action charge rules", () => {
+  const item = {type: "weapon", system: {actions: {additional: {boost: {name: "Boost"}}}}};
+  const actions = legacyPoweredActions(item, {powered: true, chargeTrigger: "successful-attack", chargeCost: 3,
+    actions: {boost: {cost: 2, pack: "cell"}}});
+  assert.deepEqual(actions.map(({trigger, cost, name, pack}) => [trigger, cost, name, pack]), [
+    ["successful-attack", 3, "On successful attack", ""], ["action", 2, "Boost", "cell"]
+  ]);
+  const data = gear(actions);
+  assert.equal(selectPoweredActions(data, "formula", "attack", true).hitCost, 3);
+  assert.equal(selectPoweredActions(data, "boost", "attack", true).hitCost, 0);
+  assert.equal(selectPoweredActions(data, "boost", "attack", true).cost, 2);
+  assert.deepEqual(legacyPoweredActions(item, {powered: true}), []);
+});
+
+test("the manager and rolls agree on cost, compatible cells, manual toggles, and automatic priority", () => {
+  const item = {type: "weapon", system: {actions: {additional: {boost: {type: "trait"}}}}};
+  const burst = rule("burst", {automatic: false, cost: 3});
+  const bonus = rule("bonus", {automatic: true, cost: 2});
+  const named = rule("boost", {trigger: "action", action: "boost", automatic: false, cost: 1});
+  const wrongCell = rule("other", {pack: "other", automatic: false});
+  const changes = data => Object.fromEntries(poweredActionAvailability(item, data, true).map(action => [action.id, action.blocked]));
+  const data = gear([burst, bonus, named, wrongCell]);
+  assert.deepEqual(changes(data), {burst: false, bonus: true, boost: false});
+  assert.deepEqual(selectPoweredActions(data, "boost", "attack", true).rules.map(rule => rule.id), ["bonus"]);
+  const armed = gear([{...burst, armed: true}, bonus, named, wrongCell]);
+  assert.deepEqual(changes(armed), {burst: false, bonus: true, boost: true});
+  assert.deepEqual(selectPoweredActions(armed, "boost", "attack", true).rules.map(rule => rule.id), ["bonus", "burst"]);
+  const depleted = gear(armed.poweredActions, {pack: {...armed.pack, charge: 2}});
+  assert.deepEqual(changes(depleted), {burst: true, bonus: true, boost: true});
+  assert.equal(selectPoweredActions(depleted, "formula", "attack", true).cost, 2);
+});
+
+test("only the chosen named Action spends charges and its affordability ignores other named Actions", () => {
+  const item = {type: "armor", system: {actions: {additional: {activate: {type: "macro"}, release: {type: "macro"}}}}};
+  const activate = rule("a", {trigger: "action", action: "activate", cost: 4});
+  const release = rule("b", {trigger: "action", action: "release", automatic: false, cost: 4});
+  const data = gear([activate, release]);
+  assert.deepEqual(selectPoweredActions(data, null, "action", true).rules, []);
+  assert.deepEqual(selectPoweredActions(data, "activate", "action", true).rules, [activate]);
+  assert.equal(poweredActionAvailability(item, data, true).find(row => row.id === "b").affordable, true);
+  const armed = {...release, armed: true};
+  assert.deepEqual(selectPoweredActions(gear([activate, armed]), "release", "action", true).rules, [armed]);
+});

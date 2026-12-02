@@ -1,0 +1,24 @@
+<section class="standard-form better-combat-ammo-manager">
+  <header class="better-combat-ammo-loaded">
+    <p aria-live="polite"><strong>{{rounds}} / {{capacity}} loaded</strong> · {{loadedName}}</p>
+    {{#if canEject}}<button type="button" class="icon" data-action="eject" aria-label="Unload ammunition" data-tooltip="Unload ammunition"><i class="fa-solid fa-eject" aria-hidden="true"></i></button>{{/if}}
+  </header>
+  {{#if choices.length}}
+    <label class="form-group stacked"><span>Ammunition</span>
+      <select name="variant" {{#unless canPick}}disabled{{/unless}}>
+        {{#unless hasLoadable}}<option value="" selected disabled>No loadable ammunition</option>{{/unless}}
+        {{#each choices}}
+          <option value="{{key}}" {{#if selected}}selected{{/if}} {{#if blocked}}disabled{{/if}}>{{name}} · {{stockLabel}}{{#if blocked}} · Over limit{{/if}}</option>
+        {{/each}}
+      </select>
+    </label>
+    {{#if changes}}<p class="hint">{{changes}}</p>{{/if}}
+    {{#if canApply}}{{#unless fixedAmount}}
+      <label class="form-group"><span>Rounds</span>
+        <input name="rounds" type="number" min="1" max="{{maximum}}" value="{{amount}}" step="1" required>
+      </label>
+    {{/unless}}{{/if}}
+    <button type="button" data-action="apply" {{#unless canApply}}disabled{{/unless}}>Reload</button>
+  {{/if}}
+  {{#if note}}<p class="hint">{{note}}</p>{{/if}}
+</section>

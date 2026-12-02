@@ -1,0 +1,47 @@
+<section class="standard-form better-combat-charge-manager">
+  {{#*inline "chargePicker"}}
+    <select data-charge-choice aria-label="Charge" {{#unless canPick}}disabled{{/unless}}>
+      {{#each choices}}<option value="{{id}}" data-preview="{{preview}}" {{#if selected}}selected{{/if}}>{{label}}</option>
+      {{else}}<option>No compatible charges available</option>{{/each}}
+    </select>
+  {{/inline}}
+  <div class="better-combat-charge-card">
+    <header class="better-combat-supply-heading">
+      {{#if hasPack}}<img src="{{#if img}}{{img}}{{else}}icons/weapons/ammunition/arrows-war-white.webp{{/if}}" alt="">{{/if}}
+      <strong>{{#if hasPack}}{{name}}{{else}}No charge loaded{{/if}}</strong>
+      {{#if hasPack}}
+        <a class="better-combat-charge-info" role="button" tabindex="0" data-action="details" aria-label="Charge details" data-tooltip="Charge details"><i class="fa-solid fa-square-info" aria-hidden="true"></i></a>
+      {{/if}}
+    </header>
+    {{#if description}}<div class="better-combat-supply-description">{{{description}}}</div>{{/if}}
+    {{#if minutes}}<p class="hint"><span data-charge-remaining>{{minutes}}</span> min remaining{{#if paused}} · Paused{{/if}}</p>{{/if}}
+    {{#if hasPack}}
+      <div class="better-combat-charge-status">
+        {{> chargePicker}}
+        <strong aria-live="polite">{{status}}{{#if capacity}}: {{rounds}} / {{capacity}}{{/if}}</strong>
+        <button type="button" class="icon" data-action="unload" aria-label="Unload charge" data-tooltip="Unload charge"><i class="fa-solid fa-eject" aria-hidden="true"></i></button>
+        <button type="button" class="icon" data-action="load" aria-label="Switch charge" data-tooltip="{{#if canSwitch}}Switch charge{{else}}No spare charges available{{/if}}" {{#unless canLoad}}disabled{{/unless}}><i class="fa-solid fa-rotate" aria-hidden="true"></i></button>
+        {{#if canRecharge}}<button type="button" class="icon" data-action="recharge" aria-label="Recharge" data-tooltip="Recharge"><i class="fa-solid fa-bolt" aria-hidden="true"></i></button>{{/if}}
+      </div>
+    {{/if}}
+  </div>
+  {{#unless hasPack}}<label class="form-group stacked">
+    <span>Charge</span>
+    {{> chargePicker}}
+  </label>{{/unless}}
+  <p class="hint" data-charge-preview {{#unless preview}}hidden{{/unless}}>{{preview}}</p>
+  {{#unless hasPack}}<button type="button" data-action="load" {{#unless canLoad}}disabled{{/unless}}><i class="fa-solid fa-down-to-bracket" aria-hidden="true"></i> {{loadLabel}}</button>{{/unless}}
+  {{#if actions.length}}
+    <ul class="better-combat-charge-actions" aria-label="Powered actions">
+      {{#each actions}}
+        <li>
+          <button type="button" data-action="togglePower" data-rule="{{id}}" data-state="{{state}}"
+            aria-pressed="{{#if armed}}true{{else}}false{{/if}}" data-tooltip-text="{{hint}}" {{#if blocked}}disabled{{/if}}>
+            <span class="better-combat-charge-indicator" aria-hidden="true"></span><span class="better-combat-charge-action-name">{{name}}</span>
+            <span class="better-combat-charge-cost">[{{chargeLabel}}]</span>
+          </button>
+        </li>
+      {{/each}}
+    </ul>
+  {{/if}}
+</section>

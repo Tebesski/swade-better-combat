@@ -1,0 +1,388 @@
+.sheet-body > [data-tab="properties"] > :is(.better-combat-equipment, .bcs-gear-fields) {
+  box-sizing: border-box;
+  inline-size: calc(100% - 1rem);
+  min-inline-size: 0;
+  margin-inline: auto;
+}
+.better-combat-equipment {
+  margin-bottom: .75rem;
+  display: grid;
+  gap: .35rem;
+  padding: .6rem;
+}
+.better-combat-equipment .hint { margin: 0; }
+.better-combat-ammo-sheet-body fieldset { display: grid; gap: .55rem; padding: 0; border: 0; }
+.better-combat-ammo-sheet-heading { display: flex; align-items: flex-start; gap: .5rem; }
+.better-combat-ammo-sheet-identity {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: .35rem .6rem;
+}
+.better-combat-ammo-sheet-identity > .form-group { margin: 0; }
+.better-combat-ammo-sheet-identity > .form-group > :is(label, span) { flex: 0 0 auto; }
+.better-combat-ammo-sheet-heading img { width: 2.5rem; height: 2.5rem; object-fit: contain; }
+.better-combat-ammo-sheet-grid, .better-combat-magazine-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .4rem .6rem;
+}
+.better-combat-magazine-fields { grid-column: 1 / -1; }
+.better-combat-magazine-fields[hidden] { display: none !important; }
+.better-combat-ammo-sheet-body [data-ammo-range][hidden] { display: none !important; }
+.better-combat-ammo-sheet-body :is(label, input, select) { min-width: 0; }
+.better-combat-ammo-note-field { display: grid; gap: .2rem; }
+.better-combat-ammo-note-field textarea { width: 100%; }
+.better-combat-ammo-note { margin-block: .35rem; padding-inline-start: .5rem; border-inline-start: 2px solid currentColor; }
+.better-combat-ammo-note > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.better-combat-ammo-manager p { margin: 0; }
+.better-combat-ammo-loaded {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding: .45rem .55rem;
+  background: var(--color-fieldset-background);
+  border: 1px solid var(--color-fieldset-border, var(--color-border));
+  border-radius: .35rem;
+}
+.better-combat-ammo-loaded > p { flex: 1; overflow-wrap: anywhere; }
+.better-combat-ammo-drop {
+  padding: .85rem .5rem;
+  border: 1px dashed var(--color-border, currentColor);
+  border-radius: .3rem;
+  text-align: center;
+}
+.better-combat-ammo-list { list-style: none; margin: 0; padding: 0; }
+.better-combat-ammo-list li {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr) 1.5rem;
+  align-items: center;
+  gap: .5rem;
+  padding-block: .2rem;
+  overflow-wrap: anywhere;
+}
+.better-combat-ammo-list img { display: block; height: 1.75rem; width: 1.75rem; object-fit: contain; }
+.better-combat-ammo-list a { cursor: var(--cursor-pointer, pointer); }
+.better-combat-ammo-list a[role="link"] { color: var(--color-text-hyperlink); }
+.better-combat-ammo-list [data-action="removeSupply"] {
+  display: grid;
+  place-items: center;
+  min-height: 1.5rem;
+  font-size: 1.2em;
+}
+.better-combat-toggle { display: flex; gap: .4rem; align-items: center; }
+.better-combat-extraction { display: grid; gap: .35rem; }
+.better-combat-extraction label { display: flex; align-items: center; gap: .4rem; }
+.better-combat-power-window .window-content { min-height: 0; overflow: auto; }
+.better-combat-attachment-sheet { max-block-size: calc(100dvh - 1rem); }
+.better-combat-attachment-sheet .window-content { min-block-size: 0; overflow: hidden; }
+.better-combat-attachment-body { min-block-size: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.better-combat-attachment-body > fieldset { min-block-size: 0; overflow: auto; align-content: start; padding: .15rem .35rem .15rem .1rem; }
+.better-combat-attachment-body .better-combat-ammo-sheet-heading { align-items: center; }
+.better-combat-attachment-body .better-combat-ammo-sheet-heading input { font-weight: 600; }
+.better-combat-attachment-body prose-mirror { min-block-size: 9rem; }
+.better-combat-attachment-body prose-mirror .editor-content { min-block-size: 6rem; }
+.better-combat-attachment-body prose-mirror .ProseMirror { min-block-size: 6rem; }
+.better-combat-attachment-body details, :is(.better-combat-powered-action, .better-combat-powered-behavior) {
+  border: 1px solid var(--color-fieldset-border, var(--color-border, currentColor));
+  border-radius: .3rem;
+  padding: .35rem .55rem;
+}
+.better-combat-attachment-body details > summary, .better-combat-powered-action > summary, .better-combat-powered-behavior > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.better-combat-attachment-body details[open] > summary,
+:is(.better-combat-powered-action, .better-combat-powered-behavior)[open] > summary { margin-bottom: .45rem; }
+.better-combat-attachment-overrides > details + details { margin-top: .35rem; }
+.better-combat-attachment-effect-list:has(li) { margin-top: .35rem; }
+.better-combat-attachment-effect-remove { display: grid; place-items: center; min-height: 1.5rem; }
+.better-combat-attachment-footer { padding-top: .45rem; }
+.better-combat-attachment-footer button { width: 100%; }
+.better-combat-power-controls, .better-combat-behavior-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .45rem; }
+.better-combat-powered-behavior { background: var(--color-fieldset-background); }
+.better-combat-power-fields { display: grid; gap: .5rem; min-width: 0; }
+.better-combat-power-fields .form-group { margin: 0; min-width: 0; }
+.better-combat-power-fields :is(input, textarea, select, file-picker) { min-width: 0; }
+.better-combat-power-columns, .better-combat-power-sounds { display: grid; gap: .45rem; }
+.better-combat-power-columns { grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; }
+.better-combat-power-sounds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.better-combat-power-toggles { display: flex; flex-wrap: wrap; gap: .35rem .7rem; }
+.better-combat-power-reference {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .35rem;
+}
+.better-combat-power-reference > label { grid-column: 1 / -1; }
+.better-combat-power-reference :is([data-action="openSupply"], [data-gear-action="open"]) { justify-content: start; gap: .4rem; min-width: 0; height: auto; overflow-wrap: anywhere; }
+.better-combat-gear-toggle fieldset { display: grid; gap: .5rem; border: 0; padding: 0; min-width: 0; }
+.better-combat-power-reference img { width: 1.4rem; height: 1.4rem; object-fit: contain; }
+.better-combat-override-mark { color: var(--color-text-accent); font-weight: 700; }
+.better-combat-powered-notes { border-inline-start: 2px solid var(--color-border, currentColor); padding-inline-start: .5rem; }
+.better-combat-power-settings fieldset { display: grid; gap: .4rem; }
+.better-combat-power-settings .hint { margin: 0; }
+.better-combat-charge-timing { display: grid; gap: .5rem; }
+.better-combat-charge-timing.spends { grid-template-columns: minmax(0, 1fr) minmax(5rem, 35%); }
+.better-combat-charge-timing .form-group { margin: 0; }
+.better-combat-powered-action input[type="number"] { min-width: 2.75rem; }
+.better-combat-supply-window { max-block-size: calc(100dvh - 1rem); }
+.better-combat-supply-window .window-content { min-block-size: 0; overflow: auto; }
+.better-combat-supply-view, .better-combat-charge-card { display: grid; gap: .55rem; }
+.better-combat-supply-heading { display: flex; align-items: center; gap: .55rem; min-width: 0; }
+.better-combat-supply-heading > strong, .better-combat-supply-heading > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.better-combat-supply-heading img { flex: none; width: 2.5rem; height: 2.5rem; object-fit: contain; border-radius: .3rem; }
+.better-combat-supply-view :is(p, dl), .better-combat-charge-manager p { margin: 0; }
+.better-combat-supply-description { overflow-wrap: anywhere; }
+.better-combat-supply-description p + p { margin-top: .35rem; }
+.better-combat-supply-view dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .35rem .65rem;
+  padding: .55rem;
+  border: 1px solid var(--color-fieldset-border, var(--color-border));
+  border-radius: .35rem;
+}
+.better-combat-supply-view dt { font-weight: 600; }
+.better-combat-supply-view dd { margin: 0; text-align: end; overflow-wrap: anywhere; white-space: pre-wrap; }
+.better-combat-load-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; align-items: center; }
+.better-combat-load-picker select { min-width: 0; }
+.better-combat-charge-card {
+  padding: .55rem;
+  border: 1px solid var(--color-fieldset-border, var(--color-border));
+  border-radius: .35rem;
+}
+.better-combat-charge-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: .35rem;
+  border-top: 1px solid var(--color-fieldset-border, var(--color-border));
+  padding-top: .4rem;
+}
+.better-combat-charge-status select { flex: 1 1 7.5rem; min-inline-size: 0; text-overflow: ellipsis; }
+.better-combat-charge-status strong { white-space: nowrap; }
+:is(.better-combat-charge-manager, .better-combat-ammo-manager) select:disabled { opacity: .65; }
+.better-combat-charge-info { padding: .25rem; line-height: 1; }
+.better-combat-charge-info:focus-visible { outline: 2px solid var(--color-text-accent); border-radius: .2rem; }
+.better-combat-charge-manager .icon, .better-combat-ammo-loaded .icon, .better-combat-power-fields .icon { flex: none; width: var(--input-height); }
+.better-combat-charge-actions { list-style: none; margin: 0; padding: .2rem; display: grid; gap: .45rem; }
+.better-combat-charge-actions button {
+  display: grid;
+  grid-template-columns: .55rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .55rem;
+  width: 100%;
+  height: auto;
+  min-height: var(--input-height);
+  text-align: start;
+  border-radius: .3rem;
+}
+.better-combat-charge-actions button[data-state="blocked"] {
+  background-image: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, currentColor 12%, transparent) 5px 6px);
+}
+.better-combat-charge-actions button:not(:disabled):hover { background-color: var(--button-background-color); color: var(--button-text-color); }
+.better-combat-charge-actions button:not(:disabled):hover .better-combat-charge-action-name { color: var(--color-text-accent); }
+.better-combat-charge-indicator {
+  --indicator: #d65458;
+  display: block;
+  width: .55rem;
+  height: .55rem;
+  border-radius: 50%;
+  background: var(--indicator);
+  box-shadow: 0 0 .4rem var(--indicator);
+  animation: better-combat-charge-light 2.4s ease-in-out infinite;
+}
+.better-combat-charge-actions button[data-state="armed"] .better-combat-charge-indicator { --indicator: #3baf67; }
+.better-combat-charge-actions button[data-state="blocked"] .better-combat-charge-indicator { --indicator: #888; animation: none; box-shadow: none; }
+.better-combat-charge-action-name { overflow-wrap: anywhere; justify-self: start; border-radius: .2rem; }
+.better-combat-charge-actions button[data-state="armed"] {
+  --charge-neon: hsl(186 100% 69%);
+  border-color: var(--charge-neon);
+  box-shadow: 0 0 2px hsl(186 100% 69% / .6);
+  animation: better-combat-charge-outline 2.8s ease-in-out infinite;
+}
+.better-combat-charge-cost { color: var(--color-text-secondary); font-size: .85em; white-space: nowrap; }
+@keyframes better-combat-charge-light { 50% { opacity: .5; } }
+@keyframes better-combat-charge-outline {
+  50% {
+    box-shadow: 0 0 4px hsl(186 100% 69% / .8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .better-combat-charge-actions button[data-state="armed"], .better-combat-charge-indicator { animation: none !important; }
+}
+.better-combat-native-resolver .dialog-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.better-combat-native-resolver :is(button, p)[hidden] { display: none; }
+.better-combat-native-resolver .dialog-buttons:has([data-action="free"][hidden]) [data-action="benny"] { grid-column: 1 / -1; }
+.better-combat-targets { display: grid; gap: .35rem; margin-block: .5rem; }
+.better-combat-targets > div { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.better-combat-targets button { width: auto; min-height: 1.6rem; padding-inline: .4rem; }
+.better-combat-tools-toolbar { pointer-events: none; }
+.better-combat-tools-toolbar .swadetools-rollbutton { pointer-events: auto; }
+:is(.swade-roll, .dice-result):has(> .better-combat-tools-toolbar) .dice-total { padding-inline: 76px 54px; }
+.better-combat-injury-details {
+  min-width: 0;
+  height: auto;
+  justify-content: start;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.better-combat-injury-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .35rem;
+  margin-top: .35rem;
+}
+.better-combat-damage-breakdown {
+  border: 1px solid var(--color-border-light-2, #888);
+  border-radius: 4px;
+  background: rgb(80 70 50 / 5%);
+}
+.better-combat-damage-breakdown > summary { padding: 5px 7px; cursor: pointer; font-weight: 600; }
+.better-combat-damage-breakdown > .better-combat-dice-breakdown { padding: 0 7px 5px; }
+.better-combat-dice-breakdown { font-size: .9em; text-align: start; }
+.better-combat-dice-set { display: flex; flex-wrap: wrap; gap: .2rem; }
+.better-combat-die {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.35rem;
+  line-height: 1.3rem;
+  padding-inline: .15rem;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+}
+.better-combat-die.exploded { color: light-dark(#246332, #a0dfa5); }
+.better-combat-die.exploded::after {
+  position: absolute;
+  inset-block-start: -.2rem;
+  inset-inline-end: -.1rem;
+  content: "\2737";
+  font-size: .65rem;
+  line-height: 1;
+}
+.better-combat-die:is(.discarded, .rerolled) { opacity: .55; text-decoration: line-through; }
+.better-combat-dice-totals {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(1.35rem, 1fr) auto;
+  gap: .3rem .5rem;
+  align-items: center;
+}
+.better-combat-dice-totals > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.better-combat-dice-totals > div > strong { text-align: end; }
+.better-combat-dice-flavor { margin-inline-start: .35rem; opacity: .8; overflow-wrap: anywhere; }
+.better-combat-damage-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: .25rem .6rem;
+  border-radius: .45rem;
+  background: light-dark(#eeece9, #505054);
+  font-size: 1.15em;
+  font-weight: 700;
+  text-align: center;
+}
+.better-combat-damage-outcome > span { display: inline-flex; align-items: center; gap: .25rem; }
+.better-combat-damage-outcome img { width: 1.25em; height: 1.25em; }
+.better-combat-shaken { color: #8a6200; }
+.better-combat-wounded { color: #a41b2a; }
+.theme-dark .better-combat-shaken { color: #f8e71c; }
+.theme-dark .better-combat-wounded { color: #ff6873; }
+.better-combat-stabilisation [data-result="critical"] { color: light-dark(#a11c2c, #ff7886); }
+.better-combat-stabilisation [data-result="failure"] { color: light-dark(#9a480c, #ffb077); }
+.better-combat-stabilisation [data-result="success"] { color: light-dark(#1a6a37, #86db9f); }
+.better-combat-stabilisation [data-result="raise"] { color: light-dark(#205b9b, #8ec9ff); }
+.better-combat-illumination-settings > .form-group[hidden] { display: none !important; }
+:is(.sbs-crosshair-options, .better-combat-illumination-settings) > summary {
+  cursor: pointer;
+  font-weight: 700;
+  margin-block: 8px;
+  padding-inline: 0;
+}
+.better-combat-native-ammo-field[hidden] { display: none !important; }
+.better-combat-sfx-fields { display: grid; gap: .5rem; }
+.better-combat-sfx-rule {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) repeat(4, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: .4rem;
+}
+.better-combat-sfx-rule + .better-combat-sfx-rule { margin-top: .5rem; }
+.better-combat-weapon-sfx :is(label, file-picker) { min-width: 0; }
+.better-combat-weapon-sfx label { display: grid; gap: .2rem; }
+.better-combat-attachment-row, .better-combat-slot-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .35rem;
+}
+.better-combat-attachments-window .window-content { max-block-size: min(72dvh, 38rem); overflow-y: auto; }
+.better-combat-attachment-row {
+  grid-template-columns: minmax(4rem, .7fr) minmax(0, 1.5fr) auto auto;
+  border-bottom: 1px solid var(--color-fieldset-border, var(--color-border));
+  padding-bottom: .35rem;
+}
+.better-combat-attachment-label { overflow-wrap: anywhere; font-weight: 600; }
+.better-combat-attachment-row .icon { inline-size: var(--button-size, 2rem); }
+.better-combat-slot-edit { grid-template-columns: minmax(0, 1fr) 4rem auto; margin-block: .25rem; }
+.better-combat-mount-type { display: grid; gap: .25rem; margin-bottom: .65rem; }
+.better-combat-attachment-link { display: flex; justify-content: start; min-width: 0; gap: .4rem; }
+.better-combat-attachment-link img { width: 1.35rem; height: 1.35rem; flex: none; object-fit: contain; }
+.better-combat-attachment-link span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.better-combat-attachment-drop {
+  grid-column: 2 / -1;
+  border-radius: .35rem;
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgb(100 90 75 / .09) 6px 12px);
+  border: 1px dashed var(--color-border, currentColor);
+}
+.better-combat-attachment-action {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: .4rem .55rem;
+  border-bottom: 1px solid var(--color-fieldset-border);
+  margin-bottom: .4rem;
+  padding-bottom: .35rem;
+}
+.better-combat-attachment-action label { display: grid; gap: .2rem; }
+.better-combat-attachment-action button { justify-self: end; width: auto; aspect-ratio: 1; }
+.better-combat-laser-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.better-combat-laser-settings input[type="color"] {
+  flex: 0 0 2.5rem;
+  width: 2.5rem;
+}
+.better-combat-ammo-damage, .better-combat-shotgun-fields { display: grid; gap: .4rem; }
+.better-combat-ammo-damage[hidden], .better-combat-ammo-damage [hidden] { display: none; }
+.better-combat-ammo-damage-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.better-combat-sfx-fields:has([name$=".toggleable"]:not(:checked)) .better-combat-laser-settings {
+  display: none;
+}
+.better-combat-suppression { display: grid; gap: .3rem; }
+.better-combat-suppression-row { display: flex; justify-content: space-between; align-items: center; gap: .4rem; }
+.better-combat-suppression-row button { width: auto; flex: none; }
+.combatant.better-combat-selected {
+  outline: 2px solid var(--color-warm-2, #e8a84c);
+  outline-offset: -2px;
+}

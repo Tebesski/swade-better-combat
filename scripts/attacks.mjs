@@ -1,0 +1,681 @@
+import {MODULE_ID, attackSkill, calledShotFor, isOffensive, report, tokensFor, wrapMethod} from "./shared.mjs";
+import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, powerState, shotgunDamage, spendPower, spendPoweredRoll, usesBetterCombatAmmo, weaponRangeInput, withItemAction} from "./equipment.mjs";
+import {parseTargetRange, rangeValues} from "./targeting-range.mjs";
+import {hasTheDrop, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
+import {playAttackSound, playWeaponSound} from "./weapon-sfx.mjs";
+import {attachmentModifiers, isAttachmentToggle, mountParent, requiresTwoHands} from "./attachments.mjs";
+import {toggleAttachment} from "./attachment-toggle.mjs";
+import {isGearToggle, toggleGear} from "./gear-toggle.mjs";
+import {illuminationRelief, usesAutomaticIllumination} from "./illumination.mjs";
+import {stunChargeArmed, usesStunCharge} from "./stun-charge-rules.mjs";
+import {runStunChargeMacro} from "./stun-charge.mjs";
+import {aim} from "./aim.mjs";
+import {aimMacroUuid} from "./aim-library.mjs";
+import {suppressionMacroUuid} from "./suppression-library.mjs";
+import {suppressiveFire} from "./suppressive-fire.mjs";
+import {poweredDamageFormula, poweredRollChanges} from "./powered-actions.mjs";
+import {runPoweredBehaviors} from "./powered-outcomes.mjs";
+import {t} from "./i18n.mjs";
+import {adjustRecoil, withRecoil} from "./recoil.mjs";
+import {measuredRangeBand, rangedDamageFormula} from "./range-damage.mjs";
+import {defenderWeaponCount, isArmedForMelee, wieldsTwoMeleeWeapons} from "./melee-advantages.mjs";
+
+const sources = new WeakMap();
+const defaultsByItem = new WeakMap();
+const checkingTargets = new WeakSet();
+const openRolls = new WeakSet();
+const openDamageRolls = new WeakSet();
+
+// A vehicle's authorized crew may roll on their own client. Its owner commits
+// the inventory change using the same loaded batches and charge rules as a native attack.
+export async function spendStationResources(item, message) {
+  if (item.actor?.type !== "vehicle" || !item.isOwner) throw new Error("A vehicle owner must resolve this shot.");
+  const snapshot=message.flags?.[MODULE_ID]?.attack;
+  if(!snapshot || snapshot.itemUuid!==item.uuid || snapshot.action!=="formula") return false;
+  const power=powerState(item,"formula","attack");
+  const rounds=attackUsesAmmo(item,snapshot.kind) ? ammoCost(item,"formula",1) : 0;
+  if (!rounds && !power.available && !power.required) return false;
+  const attack={...snapshot,rounds,packId:power.available?power.pack.id:null,powerCost:power.available?power.cost:0,
+    hitCost:power.available?power.hitCost:0,powerRequired:power.required,powerRules:power.rules,burnout:power.burnout};
+  const roll=message.significantRoll;
+  await commitAttack(item,attack,roll,{hit:!!attack.hitCost && successfulAttack(attack,roll,message)});
+  if (attack.powerPaidOnHit) await message.setFlag(MODULE_ID,"attack.powerPaidOnHit",true);
+  return rounds>0;
+}
+const runningMacros = new WeakSet();
+const damagePowerUses = new WeakMap();
+const suppressionTerms = new WeakSet();
+const legacyTools = message => message.flags?.["swade-tools"];
+const resolve = uuid => uuid && foundry.utils.fromUuidSync(uuid);
+const bonusDamageLabel = () => t("SWADE.BonusDamage");
+const localize = label => label === "SWADE.BonusDamage" ? bonusDamageLabel() : game.i18n.localize(label);
+const compareMods = (a, b) => localize(a.label) === localize(b.label) && Number(a.value) === Number(b.value);
+const sumMods = list => list.reduce((sum, mod) => sum + (Number(mod.value) || 0), 0);
+
+export function rollAdjustment(message) {
+  return Number(message.getFlag?.(MODULE_ID, "adjustment") ?? legacyTools(message)?.gmmod) || 0;
+}
+
+export function attackSource(message) {
+  const native = resolve(message.getFlag?.(MODULE_ID, "attack")?.itemUuid ?? message.getFlag?.(MODULE_ID, "damage")?.itemUuid);
+  const legacy = legacyTools(message);
+  if (native || !legacy?.itemroll) return native;
+  const scene = game.scenes?.get(message.speaker?.scene);
+  const token = scene?.tokens.get(legacy.usevehicletoken ?? legacy.usetoken);
+  const actor = token?.actor ?? game.actors?.get(legacy.usevehicle ?? legacy.useactor) ?? message.speakerActor;
+  return actor?.items.get(legacy.itemroll);
+}
+
+export function damageProfiles(message) {
+  return message.getFlag?.(MODULE_ID, "damage")?.profiles
+    ?? message.significantRoll?.terms?.[0]?.options?.[MODULE_ID]?.damage?.profiles ?? message.getFlag?.(MODULE_ID, "attack")?.profiles;
+}
+
+export function copyAttackSource(term, roll) {
+  const source = sources.get(term);
+  if (source && roll.terms[0]) sources.set(roll.terms[0], source);
+}
+
+function attackKind(item, skill, action) {
+  if (item.type === "power") return "ranged";
+  const trait = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
+  const kind = attackSkill(skill) ?? attackSkill({name: trait});
+  return item.system.isMelee && (!item.system.isRanged || kind === "fighting") ? "melee" : "ranged";
+}
+
+function usesTouchAttack(item, action, options) {
+  const named = item.system.actions?.additional?.[action]?.name ?? options.flavour;
+  return (options.effectFlags ?? []).includes("touch-attack") || /^(?:touch[- ]attack)$/i.test(String(named ?? "").trim());
+}
+
+function attackRange(item, action, text = weaponRangeInput(item, action)) {
+  return parseTargetRange(text) ?? parseTargetRange(text, rangeValues(item.actor));
+}
+
+function tokenForActor(actor) {
+  if (actor?.token) return actor.token;
+  const tokens = actor?.getActiveTokens?.(false, true);
+  return tokens?.find(token => token.object?.controlled) ?? tokens?.[0];
+}
+
+export function weaponDamageFormula(item, options = {}, profiles) {
+  const base = options.dmgOverride || item.system.damage || "";
+  if (item.type !== "weapon") return base;
+  const action = getActionKey(item, options, "damage");
+  const variant = item.system.actions?.additional?.[action];
+  if (variant?.type === "damage" && variant.override) return options.dmgOverride || variant.override;
+  if (options.dmgOverride && options.dmgOverride !== item.system.damage) return base;
+  const linked = options.betterCombatAttack;
+  const ranged = linked?.kind ? linked.kind === "ranged" : item.system.isRanged;
+  const shotgun = ranged && (Object.hasOwn(linked ?? {}, "shotgun") ? linked.shotgun : shotgunDamage(item));
+  const ammo = (profiles ?? damageRollProfiles(item, action, linked)).find(profile => profile.kind === "ammo");
+  const ammunition = ammo?.damageOverride;
+  if (!shotgun && !ammunition && !ammo?.damageDieSteps) return base;
+  const targetUuid = options.sbeInlineTargetUuid ?? options.betterCombatTargets?.[0]?.uuid
+    ?? linked?.targets?.[0]?.uuid ?? (ranged ? globalThis.game?.user?.targets?.first?.()?.document?.uuid : undefined);
+  const savedBand = linked?.targets?.find(target => target.uuid === targetUuid)?.band;
+  const band = ranged && (savedBand ?? measuredRangeBand(resolve(linked?.sourceTokenUuid) ?? tokenForActor(item.actor), resolve(targetUuid),
+    linked?.ranges ?? attackRange(item, linked?.action ?? action, linked && ammo?.range || undefined)));
+  return rangedDamageFormula(base, {band, shotgun, ammunition, damageDieSteps: ammo?.damageDieSteps});
+}
+
+export function replaceAmmoRangeModifier(source, target, value, modifiers, rangeMods = CONFIG.SWADE.rollModifiers.range.modifiers, penalties = {}) {
+  const range = typeof value === "string" ? ammoRangeBands(value) : value;
+  if (!range || !source || !target) return;
+  const distance = target.parent.grid.measurePath([source.getCenterPoint(), target.getCenterPoint()], {})?.distance;
+  if (!Number.isFinite(distance)) return;
+  for (let i = modifiers.length - 1; i >= 0; i--) {
+    if ([rangeMods.extreme, rangeMods.long, rangeMods.medium].includes(modifiers[i])) modifiers.splice(i, 1);
+  }
+  const band = distance > range.long ? "extreme" : distance > range.medium ? "long"
+    : distance > range.short ? "medium" : "short";
+  const mod = band === "short" ? null : rangeMods[band];
+  const adjustment = penalties[band] || 0;
+  if (adjustment) modifiers.push({...mod, label: mod?.label ?? "Short range", value: (mod?.value ?? 0) + adjustment});
+  else if (mod) modifiers.push(mod);
+}
+
+function recordDefaultModifiers(source, target, skill, item, ranged, melee, additional, best) {
+  if (!item || checkingTargets.has(item)) return;
+  const penalties = ranged ? attachmentModifiers(item).penalties : {};
+  const text = ranged && weaponRangeInput(item, getActionKey(item));
+  const values = text && attackRange(item, getActionKey(item), text);
+  const range = values?.length >= 3 ? {short: values[0], medium: values[1], long: values[2]} : null;
+  if (range) replaceAmmoRangeModifier(source, target, range, additional, undefined, penalties);
+  defaultsByItem.set(item, {source, target, skill, ranged, melee, additional, best, range, penalties});
+}
+
+function meleeAdvantages(actor, item, selectedTargets, modifiers) {
+  const twoWeapons = wieldsTwoMeleeWeapons(actor);
+  const armed = item ? isArmedForMelee(item) : actor.itemTypes?.weapon?.some(isArmedForMelee);
+  if (!twoWeapons && !armed) return [];
+  const counts = new Map(selectedTargets.map(token => [token.uuid, defenderWeaponCount(token.actor)]));
+  const rules = [];
+  const addRule = (label, value, matches, excludesDrop = false) => {
+    const targets = new Set([...counts].filter(([, count]) => count !== null && matches(count)).map(([uuid]) => uuid));
+    if (!targets.size) return;
+    const primary = targets.has(selectedTargets[0].uuid);
+    if (primary) {
+      // The native dialog rebuilds the formula when a preset is added or toggled.
+      modifiers.push({label, get value() { return excludesDrop && hasTheDrop(modifiers) ? 0 : value; }});
+    }
+    rules.push({label, value, targets, primary, excludesDrop});
+  };
+  if (twoWeapons) addRule("Two Weapons", 1, count => count <= 1);
+  if (armed) addRule("Unarmed Defender", 2, count => count === 0, true);
+  return rules;
+}
+
+function captureTrait(actor, skill, roll, modifiers, options) {
+  adjustRecoil(modifiers, options.betterCombatRecoil);
+  const item = options.item;
+  const defaults = item && defaultsByItem.get(item);
+  if (defaults) defaultsByItem.delete(item);
+  if (options.betterCombatSuppression && roll.terms[0]) {
+    suppressionTerms.add(roll.terms[0]);
+    const catalog = CONFIG.SWADE.rollModifiers.range.modifiers;
+    const labels = new Set(["Short range", ...Object.values(catalog).flatMap(mod => [mod.label, localize(mod.label)])]);
+    for (let i = modifiers.length - 1; i >= 0; i--) if (labels.has(modifiers[i].label)) modifiers.splice(i, 1);
+    const band = options.betterCombatSuppression.band;
+    const base = catalog[band];
+    const adjustment = defaults?.penalties?.[band] ?? 0;
+    const value = (base?.value ?? 0) + adjustment;
+    if (value) modifiers.push({label: base ? localize(base.label) : "Short range", value});
+    return;
+  }
+  if (options.suppressChat || (options.sbsResistance && !options.betterCombatPoweredResistance) || !roll.terms[0]) return;
+  const rawFighting = !item && game.user.targets.size > 0 && !options.sbeRequest && !options.sbeOpposition && attackSkill(skill) === "fighting";
+  if (!item && !rawFighting) return;
+  const action = item ? getActionKey(item, options) : undefined;
+  const offense = item && !options.betterCombatPoweredResistance && isOffensive(item, action);
+  const equipment = equipmentData(item);
+  if (!rawFighting && !offense && !equipment.powered) return;
+  const selectedTargets = offense || rawFighting ? [...game.user.targets].filter(target => target.actor
+    && (!target.document.hidden || game.user.isGM || target.document.isOwner)).map(target => target.document) : [];
+  const activeTokens = !defaults?.source && !actor.token ? actor.getActiveTokens?.(false, true) : null;
+  const sourceTokenUuid = (defaults?.source ?? actor.token ?? activeTokens?.find(token => token.object?.controlled) ?? activeTokens?.[0])?.uuid;
+  const kind = rawFighting ? "melee" : offense ? attackKind(item, skill, action) : null;
+  const trait = item?.system.actions?.additional?.[action]?.override || item?.system.actions?.trait;
+  const skillId = attackSkill(skill) ?? (skill?.system?.swid === "unskilled-attempt" ? attackSkill({name: trait}) : undefined);
+  const advantages = kind === "melee" && skillId === "fighting" && selectedTargets.length && !options.sbeRequest
+    && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance && !options.sbeLingeringSource
+    && !["support", "test"].some(flag => options.effectFlags?.includes(flag))
+    ? meleeAdvantages(actor, item, selectedTargets, modifiers) : [];
+  if (rawFighting) {
+    if (selectedTargets.length) sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, kind: "melee", fighting: true, reactionOnly: true,
+      sourceTokenUuid, profiles: [], native: [], selectedTargets, advantages});
+    return;
+  }
+  const event = kind ? "attack" : "action";
+  const power = powerState(item, action, event);
+  const includeAmmo = attackUsesAmmo(item, kind);
+  const profiles = options.betterCombatProfiles ?? combatProfile(item, includeAmmo, event, action, power);
+  const ammo = includeAmmo ? profiles.find(profile => profile.kind === "ammo") : null;
+  const defaultMods = defaults ? new Set([...defaults.additional, ...Object.values(defaults.best)]) : null;
+  const native = defaultMods ? modifiers.filter(mod => defaultMods.has(mod)) : [];
+  sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, item, action, kind, profiles, defaults, native,
+    selectedTargets: kind ? selectedTargets : [], sourceTokenUuid, fighting: skillId === "fighting", advantages,
+    ranges: kind === "ranged" ? attackRange(item, action) : null,
+    shotgun: kind === "ranged" ? shotgunDamage(item) : null,
+    touchAttack: usesTouchAttack(item, action, options),
+    automaticIllumination: usesAutomaticIllumination(roll), illuminationRelief: illuminationRelief(roll),
+    rounds: options.betterCombatRounds ?? 0, rof: options.rof ?? 1, ammoCode: ammo?.code ?? null, ammoVariant: ammoVariant(ammo),
+    packId: power.available ? power.pack.id : null, powerCost: power.available ? power.cost : 0,
+    hitCost: power.available ? power.hitCost : 0, powerRequired: power.required, powerRules: power.rules,
+    stunCharge: !!kind && stunChargeArmed(item, equipment, {...power, cost: power.cost || power.hitCost}),
+    burnout: power.rules ? power.burnout
+      : !!(!options.betterCombatPoweredResistance && power.active && !power.suspended && equipment.burnout !== false && ["fighting", "shooting"].includes(skillId))});
+}
+
+function targetNumbers(source, roll, maneuvers) {
+  const {defaults, native, item, kind} = source;
+  if (!source.selectedTargets.length) return [];
+  const available = [...roll.modifiers];
+  const applied = native.map(candidate => {
+    const index = available.findIndex(mod => compareMods(mod, candidate));
+    return index < 0 ? null : available.splice(index, 1)[0];
+  }).filter(Boolean);
+  const ignored = applied.filter(mod => mod.ignore).map(mod => localize(mod.label));
+  const included = sumMods(applied.filter(mod => !mod.ignore));
+  const vision = source.illuminationRelief;
+  const applyVision = vision && roll.modifiers.some(mod => !mod.ignore && compareMods(mod, vision.modifier));
+  const advantages = source.advantages.filter(rule => !rule.excludesDrop || !maneuvers.includes("theDrop"))
+    .map(rule => ({...rule, applied: rule.primary && roll.modifiers.some(mod => !mod.ignore && compareMods(mod, rule))}));
+  return source.selectedTargets.map(token => {
+    let adjustment = included;
+    if (defaults && defaults.target?.uuid !== token.uuid) {
+      let current;
+      checkingTargets.add(item);
+      try { current = game.swade.util.getDefaultAttackModifiers(defaults.source, token, item, defaults.ranged, defaults.melee); }
+      finally { checkingTargets.delete(item); }
+      if (defaults.range) replaceAmmoRangeModifier(defaults.source, token, defaults.range, current.additionalMods, undefined, defaults.penalties);
+      // Automatic illumination already accounts for all targets in the shared roll.
+      const best = Object.entries(current.bestNonStackingMods)
+        .filter(([key]) => key !== "bestIllumination" || !source.automaticIllumination)
+        .map(([, mod]) => mod).filter(Boolean);
+      const candidates = [...current.additionalMods, ...best];
+      game.modules?.get("swade-better-effects")?.api?.filterSuppressedModifiers?.(source.actor, candidates);
+      adjustment = sumMods(candidates
+        .filter(mod => !mod.ignore && !ignored.includes(localize(mod.label))));
+    }
+    const base = kind === "melee" ? Number(token.actor.system.stats?.parry?.value ?? 4) : 4;
+    const band = kind === "ranged" ? measuredRangeBand(defaults?.source ?? resolve(source.sourceTokenUuid), token, source.ranges) : undefined;
+    const equipmentAdjustment = advantages.reduce((total, rule) => {
+      const targetBonus = (!rule.primary || rule.applied) && rule.targets.has(token.uuid);
+      return total + (Number(rule.applied) - Number(targetBonus)) * rule.value;
+    }, 0);
+    return {uuid: token.uuid, name: token.name, tn: base + included - adjustment
+      + equipmentAdjustment - (applyVision ? vision.targets.get(token.uuid) ?? 0 : 0),
+      ...(band ? {band} : {})};
+  });
+}
+
+export function attackOutcome(message, token, adjustment = 0, targetNumber) {
+  const data = message.getFlag?.(MODULE_ID, "attack");
+  if (data?.suppression) {
+    const result = message.getFlag(MODULE_ID, "suppression");
+    const hit = !!result?.selected?.includes(token.uuid);
+    return {hit, raise: false, shots: hit ? [{shot: 0, hit, raise: false}] : []};
+  }
+  const tn = targetNumber ?? data?.targets?.find(target => target.uuid === token.uuid)?.tn;
+  const roll = message.significantRoll;
+  if (!Number.isFinite(tn) || !Number.isFinite(roll?.total)) return null;
+  const pool = roll.terms[0];
+  const bonus = roll.total - (pool?.rolls ? pool.total : roll.total) + rollAdjustment(message) + adjustment;
+  const entries = pool?.rolls?.map((die, shot) => ({total: die.total, shot}))
+    .filter(({shot}) => pool.results[shot]?.active && !pool.results[shot]?.discarded) ?? [{total: roll.total, shot: 0}];
+  const shots = !roll.isCritfail ? entries.map(({total, shot}) => ({shot, hit: total + bonus >= tn,
+    raise: total + bonus >= tn + 4})).filter(entry => entry.hit) : [];
+  return {hit: shots.length > 0, raise: shots.some(shot => shot.raise), shots};
+}
+
+export function successfulAttack(attack, roll, data = {}) {
+  const message = {significantRoll: roll, flags: data.flags, speaker: data.speaker,
+    getFlag: (module, key) => module === MODULE_ID && key === "attack" ? attack : data.flags?.[module]?.[key]};
+  const called = calledShotFor(message);
+  if (Number.isFinite(called?.targetNumber)) return !!attackOutcome(message, {uuid: called.tokenUuid}, 0, called.targetNumber)?.hit;
+  if (!attack.targets?.length) return !!attackOutcome(message, {}, 0, roll.targetNumber ?? 4)?.hit;
+  const effects = game.modules?.get("swade-better-effects")?.api;
+  const context = effects?.getRollContext?.(message);
+  return attack.targets.some(({uuid, tn}) => {
+    const token = context && resolve(uuid);
+    const adjustment = token ? effects.traitAdjustment(context, token).value - (context.traitApplied ?? 0) : 0;
+    return attackOutcome(message, {uuid}, adjustment, tn)?.hit;
+  });
+}
+
+export function installAttacks(openReload) {
+  Hooks.on("renderApplicationV2", (app, root) => {
+    if (app instanceof game.swade.RollDialog && suppressionTerms.has(app.ctx.roll.terms[0])) {
+      // The combined card uses the world's selected roll mode for every target.
+      const mode = root.querySelector("#messageMode");
+      if (mode) mode.disabled = true;
+      const group = root.querySelector('button.submit-roll[name="extra"]');
+      if (group) group.hidden = true;
+    }
+    if (!(app instanceof game.swade.RollDialog) || !app.isDamageRoll || root.querySelector(".better-combat-heavy-weapon")) return;
+    const fields = root.querySelector("fieldset.formula");
+    if (!fields) return;
+    const damage = app.ctx.roll.terms[0]?.options?.[MODULE_ID]?.damage;
+    const extra = app.form?.querySelector('button.submit-roll[name="extra"]');
+    const primary = app.form?.querySelector('button.submit-roll:not([name="extra"])');
+    if (damage?.suppression) extra?.remove();
+    else if (extra && primary && damage?.profiles?.some(profile => profile.raiseDie)) {
+      extra.addEventListener("click", event => {
+        event.preventDefault();
+        const label = bonusDamageLabel();
+        if (!app.modifiers.some(mod => !mod.ignore && [label, "SWADE.BonusDamage"].includes(mod.label))) {
+          app.modifiers.push({label, value: bonusDamageFormula(app.ctx.item, damage.profiles)});
+        }
+        app.form.requestSubmit(primary);
+      });
+    }
+    const label = document.createElement("label");
+    label.className = "better-combat-toggle better-combat-heavy-weapon";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = !!app.ctx.isHeavyWeapon;
+    checkbox.addEventListener("change", () => { app.ctx.isHeavyWeapon = checkbox.checked; });
+    label.append(checkbox, game.i18n.localize("SWADE.HeavyWeapon"));
+    fields.after(label);
+  });
+  const actor = CONFIG.Actor.documentClass.prototype;
+  for (const method of ["rollSkill", "rollAttribute"]) {
+    wrapMethod(actor, method, async function (original, trait, options = {}, ...args) {
+      const item = options.item;
+      if (!item || Object.hasOwn(options, "betterCombatRounds")) return original(trait, options, ...args);
+      const data = equipmentData(item);
+      const action = getActionKey(item, options);
+      const resistance = item.system.actions?.additional?.[action]?.type === "resist" || options.sbsResistance;
+      if (resistance) {
+        if (!powerState(item, action).required) return original(trait, options, ...args);
+      }
+      const skill = method === "rollSkill" ? args[0] ?? this.items.get(trait) : null;
+      const kind = !resistance && isOffensive(item, action) ? attackKind(item, skill, action) : null;
+      if (item.type === "weapon" && kind === "ranged" && options.rof > 1) {
+        const traitName = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
+        if ((attackSkill(skill) ?? attackSkill({name: traitName})) === "shooting")
+          options = withRecoil(options, attachmentModifiers(item).recoil, item.system.actions?.additional?.[action]);
+      }
+      const event = kind ? "attack" : "action";
+      if (options.suppressChat) return powerState(item, action, event).allowed ? original(trait, options, ...args) : null;
+      const host = mountParent(item);
+      const held = item.system.equipStatus;
+      if (kind && host && held <= CONFIG.SWADE.CONST.EQUIP_STATE.CARRIED) {
+        ui.notifications.warn(`${host.name} must be equipped to use ${item.name}.`);
+        return null;
+      }
+      if (kind && item.type === "weapon" && item.actor && requiresTwoHands(item)
+        && held !== CONFIG.SWADE.CONST.EQUIP_STATE.TWO_HANDS) {
+        ui.notifications.warn(`${item.name} must be held in both hands.`);
+        return null;
+      }
+      if (!usesBetterCombatAmmo(item) && !data.powered) return withItemAction(item, action, () => original(trait, options, ...args));
+      const includeAmmo = attackUsesAmmo(item, kind);
+      const rounds = includeAmmo ? ammoCost(item, action, kind === "ranged" ? options.rof : 1) : 0;
+      const power = powerState(item, action, event);
+      if (!canUse(item, action, {rounds, event, power})) {
+        if (power.allowed && rounds && ammoState(item).rounds < rounds) {
+          void playWeaponSound(item, "dry");
+          void openReload(item).catch(report);
+        }
+        return null;
+      }
+      if (openRolls.has(item)) { ui.notifications.warn(`${item.name} already has a roll in progress.`); return null; }
+      const profiles = combatProfile(item, includeAmmo, event, action, power);
+      const boost = poweredRollChanges(power.rules);
+      const mods = [...options.additionalMods ?? []];
+      const added = profiles.filter(profile => profile.attack).map(profile => ({label: profile.name, value: profile.attack}));
+      const effectFlags = [...options.effectFlags ?? [], ...profiles.flatMap(profile => profile.flags), ...boost.flags];
+      mods.push(...added, ...boost.mods);
+      openRolls.add(item);
+      try { return await withItemAction(item, action, () => original(trait, {...options, sbsTargetingAction: action, additionalMods: mods, effectFlags,
+        betterCombatProfiles: profiles, betterCombatRounds: rounds, betterCombatPoweredResistance: resistance}, ...args)); }
+      finally { openRolls.delete(item); }
+    });
+  }
+  Hooks.on("swadeCalculateDefaultAttackMods", recordDefaultModifiers);
+  Hooks.on("swadePreRollSkill", captureTrait);
+  Hooks.on("swadePreRollAttribute", (actor, _attribute, roll, modifiers, options) => captureTrait(actor, null, roll, modifiers, options));
+  wrapMethod(CONFIG.Dice.TraitRoll.prototype, "toMessage", async function (original, data = {}, options = {}) {
+    if (suppressionTerms.has(this.terms[0])) return undefined;
+    const source = sources.get(this.terms[0]);
+    const saved = data.flags?.[MODULE_ID]?.attack;
+    if (!source && !saved) return original(data, options);
+    const maneuvers = source && selectedManeuvers(this, source.kind === "melee");
+    const attack = source ? {id: source.id, itemUuid: source.item?.uuid, action: source.action, kind: source.kind, profiles: source.profiles,
+      ranges: source.ranges, shotgun: source.shotgun,
+      fighting: source.fighting, sourceTokenUuid: source.sourceTokenUuid, reactionOnly: source.reactionOnly, touchAttack: source.touchAttack,
+      targets: targetNumbers(source, this, maneuvers), maneuvers,
+      rounds: source.rounds, ammoCode: source.ammoCode, ammoVariant: source.ammoVariant, packId: source.packId, powerCost: source.powerCost,
+      hitCost: source.hitCost, powerRequired: source.powerRequired, powerRules: source.powerRules, burnout: source.burnout, stunCharge: source.stunCharge} : {...saved};
+    const payload = () => foundry.utils.mergeObject(data, {flags: {[MODULE_ID]: {attack}}}, {inplace: false});
+    if (options.create === false) return original(payload(), options);
+    // Validate and spend resources before publishing a successful roll.
+    const hit = !!attack.hitCost && successfulAttack(attack, this, data);
+    const item = source?.item ?? resolve(attack.itemUuid);
+    attack.burnedOut = await commitAttack(item, attack, this, {hit}) ?? null;
+    if (attack.hitCost) {
+      attack.stunOnHit ??= attack.stunCharge;
+      attack.stunCharge = attack.powerPaidOnHit && attack.stunOnHit;
+    }
+    const message = await original(payload(), options);
+    if (message && !this.rerollMode && source?.kind && item?.actor && item.isOwner && item.type === "weapon")
+      void playAttackSound(item, source.action, source.rof, source.kind);
+    if (message && source?.actor.isOwner && attack.maneuvers.includes("wildAttack") && !source.actor.statuses.has("wild-attack")) {
+      await source.actor.toggleStatusEffect("vulnerable", {active: true});
+    }
+    return message;
+  });
+  Hooks.on("preCreateChatMessage", message => {
+    const attack = message.getFlag(MODULE_ID, "attack");
+    const damage = message.getFlag(MODULE_ID, "damage");
+    const targets = (message.flags?.["swade-better-called-shots"]?.shot || attack?.reactionOnly ? null : attack?.targets) ?? damage?.targets;
+    if (targets?.length) message.updateSource({"flags.swade.targets": targets.map(({uuid, name}) => ({uuid, name}))});
+  });
+
+  wrapMethod(CONFIG.Item.documentClass.prototype, "rollDamage", async function (original, options = {}) {
+    const linked = options.betterCombatAttack;
+    if (linked?.touchAttack && !options.betterCombatAllowTouchDamage) {
+      if (!options.suppressChat) ui.notifications.warn("A Touch Attack does not deal ordinary weapon damage.");
+      return null;
+    }
+    const action = getActionKey(this, options, "damage");
+    const expected = powerState(this, action, "damage");
+    const boost = poweredRollChanges(expected.rules);
+    const profiles = damageRollProfiles(this, action, linked);
+    if (!linked && !canUse(this, action, {event: "damage", notify: !options.suppressChat})) return null;
+    if (linked && !linkedDamageAllowed(this, action, profiles)) {
+      ui.notifications.warn("The required power pack was unavailable for this attack.");
+      return null;
+    }
+    const configured = {...damageOptions(this, options, profiles)};
+    const base = weaponDamageFormula(this, options, profiles);
+    if (base) configured.dmgOverride = base;
+    if (boost.damage.length) configured.dmgOverride = poweredDamageFormula(base, boost);
+    if (boost.ap) configured.ap = Math.max(0, (configured.ap ?? this.system.ap ?? 0) + boost.ap);
+    if (boost.heavy) configured.isHeavyWeapon = true;
+    if (boost.flags.length) configured.effectFlags = [...configured.effectFlags ?? [], ...boost.flags];
+    if (boost.raiseDie) profiles.unshift({kind: "powered-action", name: "Powered Action", raiseDie: boost.raiseDie, ap: 0, flags: []});
+    const raiseFormula = bonusDamageFormula(this, profiles);
+    if (options.betterCombatRaise && !linked?.suppression)
+      configured.additionalMods = [...configured.additionalMods ?? [], {label: bonusDamageLabel(), value: raiseFormula}];
+    const shot = options["swade-better-called-shots"];
+    if (shot?.raisedAttack) configured["swade-better-called-shots"] = {...shot, raiseFormula};
+    const spends = !options.suppressChat && (!linked?.powerApplied || expected.actionCost)
+      && (expected.cost || expected.rules && expected.burnout) && expected.available && this.actor && this.isOwner;
+    const guard = !options.suppressChat && !spends && (expected.rules?.length
+      || expected.required && (!linked || !linked.powerPaidOnHit && !linked.powerCost && !linked.powerApplied));
+    const stunCharge = !!linked?.stunCharge || !expected.rules && !!spends && stunChargeArmed(this, equipmentData(this), expected);
+    if (spends && openDamageRolls.has(this)) {
+      ui.notifications.warn(`${this.name} already has a damage roll in progress.`);
+      return null;
+    }
+    if (spends) openDamageRolls.add(this);
+    let committed;
+    const spend = spends || guard ? roll => committed ??= (spends ? (expected.rules
+      ? spendPoweredRoll(this, action, expected, roll) : spendPower(this, action, {event: "damage", expected}))
+      : Promise.resolve().then(() => {
+        const current = powerState(this, action, "damage");
+        if (!current.allowed || current.pack?.id !== expected.pack?.id || expected.rules?.length && !current.available)
+          throw new Error(`${this.name} needs the same charged power pack to finish this roll.`);
+      })) : null;
+    try {
+      const roll = await original({...configured, betterCombatDamage: {itemUuid: this.uuid, profiles,
+        suppression: !!linked?.suppression,
+        attackId: linked?.id ?? options.betterCombatAttackId, sourceTokenUuid: linked?.sourceTokenUuid,
+        flags: configured.effectFlags, stunCharge, powerRules: expected.rules,
+        targets: options.betterCombatTargets ?? linked?.targets}, betterCombatSpendPower: spend});
+      if (roll) await spend?.(roll);
+      return roll;
+    } finally { if (spends) openDamageRolls.delete(this); }
+  });
+  Hooks.on("swadeRollDamage", (_actor, _item, roll, modifiers, options) => {
+    const damage = options.betterCombatDamage;
+    if (!damage || !roll.terms[0]) return;
+    roll.terms[0].options[MODULE_ID] = {damage};
+    if (options.betterCombatSpendPower) damagePowerUses.set(roll.terms[0], options.betterCombatSpendPower);
+    if (options.sbeInlineTargetUuid || options["swade-better-called-shots"] || !damage.targets?.length) return;
+    const current = game.user.targets.first()?.document;
+    const target = resolve(damage.targets[0].uuid);
+    if (!target || current?.uuid === target.uuid) return;
+    const replaced = new Set(current?.actor?.system.stats?.globalMods.targetDamage ?? []);
+    for (let index = modifiers.length - 1; index >= 0; index--) if (replaced.has(modifiers[index])) modifiers.splice(index, 1);
+    modifiers.push(...target.actor.system.stats?.globalMods.targetDamage ?? []);
+  });
+  wrapMethod(CONFIG.Dice.DamageRoll.prototype, "toMessage", async function (original, data = {}, options = {}) {
+    if (options.create !== false && !this.rerollMode) await damagePowerUses.get(this.terms[0])?.(this);
+    const damage = this.terms[0]?.options?.[MODULE_ID]?.damage;
+    return original(damage ? foundry.utils.mergeObject(data, {flags: {[MODULE_ID]: {damage}}}, {inplace: false}) : data, options);
+  });
+
+  const macroAction = async (item, action, execute) => {
+    if (isAttachmentToggle(action)) return toggleAttachment(item, action);
+    if (isGearToggle(item, action)) {
+      await toggleGear(item);
+      return null;
+    }
+    const variant = item?.system.actions?.additional?.[action];
+    if (variant?.uuid === aimMacroUuid) {
+      const macro = await foundry.utils.fromUuid(aimMacroUuid).catch(() => null);
+      return macro?.canExecute ? execute() : aim(item.actor);
+    }
+    if (variant?.uuid === suppressionMacroUuid) {
+      const macro = await foundry.utils.fromUuid(suppressionMacroUuid).catch(() => null);
+      return macro?.canExecute ? execute() : suppressiveFire(item.actor, item.type === "weapon" ? {weapon: item} : {});
+    }
+    if (usesStunCharge(variant)) {
+      await runStunChargeMacro({item, action}).catch(report);
+      return null;
+    }
+    if (variant?.type !== "macro" || !equipmentData(item).powered) return execute();
+    if (!canUse(item, action)) return null;
+    const expected = powerState(item, action);
+    if (!expected.cost && !expected.rules?.length) return execute();
+    const macro = variant.uuid && await foundry.utils.fromUuid(variant.uuid);
+    if (!macro || macro.canExecute === false || variant.macroActor === "target" && !game.user.targets.size) return execute();
+    if (runningMacros.has(item)) {
+      ui.notifications.warn(`${item.name} already has an action in progress.`);
+      return null;
+    }
+    if (!expected.allowed) {
+      canUse(item, action);
+      return null;
+    }
+    runningMacros.add(item);
+    try {
+      const result = await execute();
+      await spendPower(item, action, {expected});
+      if (expected.rules?.length) {
+        const source = item.actor?.token ?? item.actor?.getActiveTokens?.(false, true).find(token => token.object?.controlled)
+          ?? item.actor?.getActiveTokens?.(false, true)[0];
+        await runPoweredBehaviors(expected.rules, {item, source, target: game.user.targets.first()?.document}).catch(report);
+      }
+      return result;
+    } finally { runningMacros.delete(item); }
+  };
+  const openIfBlocked = (item, action) => {
+    if (!usesBetterCombatAmmo(item)) return false;
+    const variant = item.system.actions?.additional?.[action];
+    if (action !== "formula" && variant?.type !== "trait") return false;
+    if (item.canExpendResources(variant?.resourcesUsed ?? 1)) return false;
+    if (powerState(item, action).allowed) void playWeaponSound(item, "dry");
+    void openReload(item).catch(report);
+    return true;
+  };
+  wrapMethod(game.swade.itemChatCardHelper, "handleFormulaAction", (original, item, ...args) =>
+    openIfBlocked(item, "formula") ? null : original(item, ...args));
+  wrapMethod(game.swade.itemChatCardHelper, "handleAdditionalActions", (original, item, actor, action, ...args) =>
+    openIfBlocked(item, action) ? null : macroAction(item, action,
+      () => withItemAction(item, action, () => original(item, actor, action, ...args))));
+  const itemCard = CONFIG.ChatMessage.dataModels.itemCard.prototype;
+  wrapMethod(itemCard, "_hideMacroButtons", async function (original, html) {
+    const group = html.querySelector(".card-buttons.macros");
+    const buttons = this._item?.isOwner && Array.from(group?.querySelectorAll("button[data-action]") ?? [])
+      .filter(button => isAttachmentToggle(button.dataset.action) || isGearToggle(this._item, button.dataset.action)
+        || [aimMacroUuid, suppressionMacroUuid].includes(this._item.system.actions?.additional?.[button.dataset.action]?.uuid));
+    if (!buttons?.length) return original(html);
+    const container = group.parentElement, next = group.nextSibling;
+    // SWADE filters out macro buttons without a Macro document. Equipment toggles are built-in actions.
+    for (const button of buttons) button.remove();
+    await original(html);
+    if (!group.parentElement) {
+      group.querySelectorAll("button").forEach(button => button.remove());
+      container.insertBefore(group, next);
+    }
+    group.append(...buttons);
+  });
+  wrapMethod(itemCard, "_handleButtonClick", function (original, event, button, ...args) {
+    const item = this._item, action = button.dataset.action;
+    if (isAttachmentToggle(action) || isGearToggle(item, action)) {
+      event.preventDefault();
+      const toggle = isGearToggle(item, action) ? toggleGear(item) : toggleAttachment(item, action);
+      return toggle.then(() => ui.chat.updateMessage(this.parent, false)).catch(report);
+    }
+    if (openIfBlocked(item, action)) return null;
+    return macroAction(item, action, () => withItemAction(item, action, () => original(event, button, ...args)));
+  });
+}
+
+export function attackDamageOptions(message, {action = "damage", raise = false, token, item = attackSource(message)} = {}) {
+  if (!item?.isOwner) return null;
+  const variant = item.system.actions?.additional?.[action];
+  const formula = variant?.type === "damage" && variant.override || item.system.damage;
+  const attack = message.getFlag(MODULE_ID, "attack") ?? {profiles: []};
+  if (attack.touchAttack) return null;
+  if (!linkedDamageAllowed(item, action, damageRollProfiles(item, action, attack))) return null;
+  const mods = maneuverDamageModifiers(message);
+  const base = game.swade.itemChatCardHelper.getDamageMod(item);
+  if (base) mods.push(base);
+  if (variant?.modifier) mods.push({label: variant.name, value: variant.modifier});
+  const targets = token ? [token] : tokensFor(message);
+  if (!weaponDamageFormula(item, {dmgOverride: formula, betterCombatAttack: attack,
+    betterCombatTargets: targets, sbsTargetingAction: action})?.trim()) return null;
+  return {item, options: {additionalMods: mods, dmgOverride: formula, ap: variant?.ap, isHeavyWeapon: variant?.isHeavyWeapon,
+    flavour: variant?.name, sbsTargetingAction: action, betterCombatAttack: attack, betterCombatRaise: raise,
+    betterCombatAttackId: attack.id ?? message.id,
+    betterCombatTargets: targets.map(({uuid, name}) => ({uuid, name}))}};
+}
+
+export async function rollAttackDamage(message, options) {
+  const result = attackDamageOptions(message, options);
+  return result?.item.rollDamage(result.options);
+}
+
+export function renderAttack(message, html) {
+  const attack = message.getFlag(MODULE_ID, "attack");
+  if (!attack || attack.reactionOnly || message.isContentVisible === false) return;
+  const card = html.querySelector(".swade-roll-message");
+  if (!card) return;
+  if (attack.burnedOut && !card.querySelector(".better-combat-burnout")) {
+    const outcome = document.createElement("p");
+    outcome.className = "better-combat-burnout";
+    outcome.textContent = `${attack.burnedOut} burned out. Replacing it takes an action.`;
+    card.append(outcome);
+  }
+  if (!attack.kind || card.querySelector(".better-combat-targets")) return;
+  if (message.flags?.["swade-better-called-shots"]?.shot || game.modules.get("swade-better-effects")?.api?.managesAttackRows?.(message)) return;
+  const tokens = tokensFor(message);
+  if (!tokens.length) return;
+  const section = document.createElement("section");
+  section.className = "better-combat-targets";
+  const item = attackSource(message);
+  const targetData = new Map(attack.targets?.map(target => [target.uuid, target]));
+  const byRange = attack.kind === "ranged" && (attack.shotgun
+    || attack.profiles?.some(profile => profile.kind === "ammo" && typeof profile.damageOverride === "object"));
+  const rangeActions = byRange ? new Map() : null;
+  const actions = item?.isOwner ? [["damage", "Roll damage"], ...Object.entries(item.system.actions?.additional ?? {})
+    .filter(([, action]) => action.type === "damage").map(([key, action]) => [key, action.name])]
+    .filter(([action]) => byRange || attackDamageOptions(message, {action, item, token: tokens[0]})) : [];
+  for (const token of tokens) {
+    if (token.hidden && !game.user.isGM && !token.isOwner) continue;
+    const {tn, band} = targetData.get(token.uuid) ?? {};
+    const outcome = (attack.suppression || Number.isFinite(tn)) && attackOutcome(message, token, 0, tn);
+    if (!outcome) continue;
+    const row = document.createElement("div");
+    row.textContent = `${token.name} · ${outcome.raise ? "Raise" : outcome.hit ? "Hit" : "Miss"}`;
+    const shots = outcome.hit ? outcome.shots : [{raise: false}];
+    let available = actions;
+    if (rangeActions) {
+      const key = band ?? token.uuid;
+      available = rangeActions.get(key) ?? actions.filter(([action]) => attackDamageOptions(message, {action, item, token}));
+      rangeActions.set(key, available);
+    }
+    for (const [action, label] of available) {
+      for (const shot of shots) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = outcome.shots.length > 1 ? `${label} · Hit ${shot.shot + 1}` : label;
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try { await rollAttackDamage(message, {token, action, raise: shot.raise}); }
+          catch (error) { report(error); }
+          finally { button.disabled = false; }
+        });
+        row.append(button);
+      }
+    }
+    section.append(row);
+  }
+  if (section.children.length) card.append(section);
+}
