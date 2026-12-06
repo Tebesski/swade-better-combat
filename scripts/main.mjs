@@ -1,11 +1,12 @@
-import {MODULE_ID} from "./shared.mjs";
+import {MODULE_ID, combatActionTaken} from "./shared.mjs";
 import {installAdvancedTargeting, registerAdvancedTargeting, withAdvancedTargeting} from "./advanced-targeting.mjs";
 import {installAttacks, attackOutcome, attackSource, copyAttackSource, damageProfiles, renderAttack, rollAdjustment, rollAttackDamage, spendStationResources, weaponDamageFormula} from "./attacks.mjs";
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
 import {maneuverDamageModifiers, registerManeuvers} from "./maneuvers.mjs";
 import {ammoChoices, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
-  isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponRangeInput} from "./equipment.mjs";
+  isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponRangeInput,
+  withInventory} from "./equipment.mjs";
 import {canManageAmmo, isAmmunitionDrop, promptAmmunitionDrop} from "./ammunition-manager.mjs";
 import {manageEquipment, openReload, renderEquipment} from "./equipment-ui.mjs";
 import {openChargeManager, openPack} from "./charge-manager.mjs";
@@ -17,7 +18,8 @@ import {installAmmunitionInventory, registerAmmunition} from "./ammunition-sheet
 import {installMagazineInventory, promptMagazineShotDrop} from "./magazine-manager.mjs";
 import {ammunitionNote, renderAmmunitionNote} from "./ammunition-notes.mjs";
 import {registerAttachmentType} from "./attachment-sheet.mjs";
-import {attachmentFlags, chassisCarryMultiplier, installAttachmentPreparation, mountParent, requiresTwoHands} from "./attachments.mjs";
+import {attachedItems, attachmentEnabled, attachmentFlags, chassisCarryMultiplier, installAttachmentPreparation, mountParent, requiresTwoHands} from "./attachments.mjs";
+import {chassisConfig, chassisMod, chassisOperating} from "./chassis.mjs";
 import {bindAttachmentPreload, canDropAttachment, canManageAttachments, openAttachments, promptInstallAttachment} from "./attachment-manager.mjs";
 import {editAttachmentEffect, installAttachmentEffectGuards} from "./attachment-effects.mjs";
 import {registerAttachmentEffectLinks} from "./attachment-effect-links.mjs";
@@ -100,6 +102,7 @@ Hooks.once("setup", () => {
     loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, chassisCarryMultiplier, loadedChargeInfo, canManageCharge, openChargeManager, openSupplyView,
     manageEquipment, canManageAttachments, openAttachments, bindAttachmentPreload, canDropAttachment, promptInstallAttachment, requiresTwoHands,
     editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, weaponRangeInput,
+    poweredEquipment: Object.freeze({chassisConfig, chassisMod, chassisOperating, attachedItems, attachmentEnabled, withInventory, combatActionTaken}),
     async libraryActions() {
       const pack = game.packs.get(MODULE_ID + ".actions");
       if (!pack?.visible) return [];

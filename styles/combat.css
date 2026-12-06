@@ -12,6 +12,22 @@
 }
 .better-combat-equipment .hint { margin: 0; }
 .better-combat-ammo-sheet-body fieldset { display: grid; gap: .55rem; padding: 0; border: 0; }
+.better-combat-ammunition-sheet { max-block-size: calc(100dvh - 1rem); }
+.better-combat-ammunition-sheet .window-content { min-block-size: 0; overflow: hidden; }
+.better-combat-ammo-sheet-body {
+  min-block-size: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.better-combat-ammo-sheet-body > fieldset {
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  align-content: start;
+  padding: .15rem .35rem .15rem .1rem;
+}
+.better-combat-ammo-sheet-footer { padding-top: .45rem; }
+.better-combat-ammo-sheet-footer button { width: 100%; }
 .better-combat-ammo-sheet-heading { display: flex; align-items: flex-start; gap: .5rem; }
 .better-combat-ammo-sheet-identity {
   flex: 1;
@@ -77,8 +93,6 @@
 .better-combat-extraction { display: grid; gap: .35rem; }
 .better-combat-extraction label { display: flex; align-items: center; gap: .4rem; }
 .better-combat-power-window .window-content { min-height: 0; overflow: auto; }
-.better-combat-attachment-sheet { max-block-size: calc(100dvh - 1rem); }
-.better-combat-attachment-sheet .window-content { min-block-size: 0; overflow: hidden; }
 .better-combat-attachment-body { min-block-size: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 .better-combat-attachment-body > fieldset { min-block-size: 0; overflow: auto; align-content: start; padding: .15rem .35rem .15rem .1rem; }
 .better-combat-attachment-body .better-combat-ammo-sheet-heading { align-items: center; }

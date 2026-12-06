@@ -25,10 +25,10 @@ export function registerAmmunition() {
   const {ItemSheetV2} = foundry.applications.sheets;
   class AmmunitionSheet extends HandlebarsApplicationMixin(ItemSheetV2) {
     static DEFAULT_OPTIONS = {
-      classes: ["better-combat-ammunition-sheet"], position: {width: 460},
+      classes: ["better-combat-ammunition-sheet"], position: {width: 460, height: 720},
       window: {resizable: true}, sheetConfig: false, form: {closeOnSubmit: true},
     };
-    static PARTS = {main: {template: `modules/${MODULE_ID}/templates/ammunition.hbs`, scrollable: [""]}};
+    static PARTS = {main: {template: `modules/${MODULE_ID}/templates/ammunition.hbs`, scrollable: ["fieldset"]}};
 
     async _prepareContext(options) {
       const context = await super._prepareContext(options);
