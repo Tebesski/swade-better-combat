@@ -20,7 +20,7 @@ async function setGearState(item, state) {
   const path = `flags.${MODULE_ID}.`;
   const update = {[path + (state ? stateKey : "-=" + stateKey)]: state};
   if (pack !== next) update[path + "equipment.pack"] = next;
-  await item.update(update);
+  if (!await item.update(update)) throw new Error("The gear’s power state could not be saved.");
 }
 
 export async function gearBehaviorDocument(item, uuid, type) {
@@ -51,9 +51,36 @@ async function clearEffects(item, state, {deleted = false} = {}) {
   const matches = [...new Set(parents.filter(Boolean))].map(parent => [parent, parent.effects.filter(effect => {
     const marker = effect.getFlag(MODULE_ID, effectKey);
     return marker?.source === item.uuid && marker.id === state.id;
-  }).map(effect => effect.id)]).filter(([, ids]) => ids.length);
+  })]).filter(([, effects]) => effects.length);
   if (matches.some(([parent]) => !parent.isOwner)) throw new Error("You need ownership of the affected actor to remove this gear’s effects.");
-  for (const [parent, ids] of matches) await parent.deleteEmbeddedDocuments("ActiveEffect", ids);
+  const originals = matches.map(([parent, effects]) => [parent, effects.map(effect => effect.toObject())]);
+  const restore = async () => {
+    for (const [parent, effects] of originals) {
+      const missing = effects.filter(effect => !parent.effects.get(effect._id));
+      if (!missing.length) continue;
+      const restored = await parent.createEmbeddedDocuments("ActiveEffect", missing, {keepId: true});
+      if (restored.length !== missing.length) throw new Error("The gear’s effects could not be restored.");
+    }
+  };
+  try {
+    for (const [parent, effects] of matches) {
+      const removed = await parent.deleteEmbeddedDocuments("ActiveEffect", effects.map(effect => effect.id));
+      if (removed.length !== effects.length) throw new Error("The gear’s effects could not be removed.");
+    }
+  } catch (error) {
+    await restore().catch(report);
+    throw error;
+  }
+  return restore;
+}
+
+async function turnOff(item, state) {
+  const restore = await clearEffects(item, state);
+  try { await setGearState(item, null); }
+  catch (error) {
+    await restore().catch(report);
+    throw error;
+  }
 }
 
 async function applyEffects(item, behaviors, targets) {
@@ -94,8 +121,7 @@ export function editGearToggle(item, change) {
     const state = item.getFlag(MODULE_ID, stateKey);
     if (!next.enabled && equipmentData(item).pack) throw new Error("Unload the charge before turning off Toggleable.");
     if (state && !next.enabled) {
-      await clearEffects(item, state);
-      await item.unsetFlag(MODULE_ID, stateKey);
+      await turnOff(item, state);
     }
     await item.setFlag(MODULE_ID, configKey, next);
   });
@@ -114,8 +140,7 @@ export async function toggleGear(item) {
       const state = item.getFlag(MODULE_ID, stateKey);
       const behaviors = config.behaviors ?? [];
       if (state) {
-        await clearEffects(item, state);
-        await setGearState(item, null);
+        await turnOff(item, state);
       } else {
         if (gearNeedsCharge(item)) throw new Error("Load a usable charge before switching this gear on.");
         await applyEffects(item, behaviors, targets);
@@ -125,7 +150,7 @@ export async function toggleGear(item) {
         toggleActive: !state, sound: config.sounds?.[when]};
     });
     if (!event) return;
-    combatActionTaken(item.actor);
+    combatActionTaken(item.actor, {item});
     void playCombatSound(event.sound).catch(error => console.warn(MODULE_ID + " | Gear sound", error));
     const {behaviors, toggleActive} = event;
     for (const behavior of behaviors) {
@@ -157,19 +182,18 @@ export function installGearToggles() {
     if (state) void clearEffects(item, state, {deleted: true}).catch(report);
   });
   const stopIfUnpowered = (item, userId) => {
-    if (item.type !== "gear" || !gearToggleConfig(item).enabled) return;
+    if (item.type !== "gear" || !item.actor?.isOwner || !gearToggleConfig(item).enabled) return;
+    const authority = game.users.activeGM ?? (userId ? game.users.get(userId)
+      : game.users.find(user => user.active && item.actor?.testUserPermission(user, "OWNER")));
+    if (!authority?.isSelf) return;
     const running = gearIsOn(item);
     const pack = equipmentData(item).pack;
     if (running ? !gearNeedsCharge(item) : pack === gearChargeTimer(pack, false)) return;
-    const authority = game.users.activeGM ?? (userId ? game.users.get(userId)
-      : game.users.find(user => user.active && item.actor?.testUserPermission(user, "OWNER")));
-    if (!authority?.isSelf || !item.actor?.isOwner) return;
     void withInventory(item.actor, async () => {
       const state = item.getFlag(MODULE_ID, stateKey);
       if (state) {
         if (!gearNeedsCharge(item)) return;
-        await clearEffects(item, state);
-        await setGearState(item, null);
+        await turnOff(item, state);
       } else {
         const current = equipmentData(item).pack;
         const paused = gearChargeTimer(current, false);

@@ -13,7 +13,7 @@ export async function toggleAttachment(host, action) {
     if (!toggleable) return;
     const off = attachmentEnabled(attachment);
     await attachment.setFlag(MODULE_ID, "attachmentOff", off);
-    combatActionTaken(actor);
+    combatActionTaken(actor, {item: attachment});
     return off ? toggleSounds?.off : toggleSounds?.on;
   });
   await playCombatSound(sound).catch(error => console.warn(`${MODULE_ID} | Attachment sound`, error));

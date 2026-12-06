@@ -7,6 +7,7 @@ const packSources = new Map();
 const packLoads = new Map();
 const linkedSources = new Set();
 const uses = new WeakMap();
+const actorsBySource = new Map();
 const pending = new Set();
 let scheduled = false;
 
@@ -14,12 +15,34 @@ export const attachmentEffectSource = effect => effect?.flags?.[MODULE_ID]?.atta
 export const referenceUuid = effect => attachmentEffectSource(effect)?.uuid;
 export const isAttachmentEffectLink = uuid => typeof uuid === "string" && (worldPattern.test(uuid) || packPattern.test(uuid));
 
+function sourceUuid(effect) {
+  const uuid = referenceUuid(effect);
+  if (!isAttachmentEffectLink(uuid)) return;
+  return packPattern.test(uuid) ? foundry.utils.parseUuid?.(uuid)?.uuid ?? uuid : uuid;
+}
+
 function sourceEffect(item, id) {
   return item?.documentName === "Item" && item.type !== attachmentType ? item.effects.get(id) : undefined;
 }
 
 export function clearAttachmentEffectUses(actor) {
+  for (const [uuid, ref] of uses.get(actor) ?? []) {
+    const actors = actorsBySource.get(uuid);
+    actors?.delete(ref);
+    if (!actors?.size) actorsBySource.delete(uuid);
+  }
   uses.delete(actor);
+}
+
+function recordUse(actor, uuid) {
+  let refs = uses.get(actor);
+  if (!refs) uses.set(actor, refs = new Map());
+  if (refs.has(uuid)) return;
+  const ref = new WeakRef(actor);
+  refs.set(uuid, ref);
+  let actors = actorsBySource.get(uuid);
+  if (!actors) actorsBySource.set(uuid, actors = new Set());
+  actors.add(ref);
 }
 
 function queueSourceRefresh(uuid) {
@@ -28,23 +51,28 @@ function queueSourceRefresh(uuid) {
   scheduled = true;
   queueMicrotask(() => {
     scheduled = false;
-    const changed = [...pending];
-    const changedSet = new Set(changed);
+    const changed = new Set(pending);
     pending.clear();
-    const actors = new Set(game.actors);
-    for (const token of globalThis.canvas?.tokens?.placeables ?? []) {
-      if (!token.document.actorLink && !token.document.isLazyDelta && token.actor) actors.add(token.actor);
+    const actors = new Set();
+    for (const uuid of changed) {
+      const refs = actorsBySource.get(uuid);
+      if (!refs) continue;
+      for (const ref of refs) {
+        const actor = ref.deref();
+        if (!actor) refs.delete(ref);
+        else if (actor.isToken ? actor.token?.parent === globalThis.canvas?.scene && actor.token?.object
+          && !actor.token.isLazyDelta : game.actors?.get?.(actor.id) === actor) actors.add(actor);
+      }
+      if (!refs.size) actorsBySource.delete(uuid);
     }
     for (const actor of actors) {
-      const refs = uses.get(actor);
-      if (!refs || !changed.some(uuid => refs.has(uuid))) continue;
       actor.reset();
       const tokens = actor.isToken ? [actor.token] : actor.getActiveTokens(true, true);
       for (const token of tokens) token?._onRelatedUpdate();
       actor.render(false);
     }
     for (const app of foundry.applications.instances.values()) {
-      if (app.document?.type === attachmentType && app.document.effects.some(effect => changedSet.has(referenceUuid(effect)))) {
+      if (app.document?.type === attachmentType && app.document.effects.some(effect => changed.has(sourceUuid(effect)))) {
         void app.refreshEffectRows?.().catch(error => console.error(`${MODULE_ID} | Attachment effects`, error));
       }
     }
@@ -72,13 +100,10 @@ function loadPackSource(uuid, match) {
 }
 
 export function linkedAttachmentSource(effect, actor) {
-  const uuid = referenceUuid(effect);
+  const uuid = sourceUuid(effect);
   if (!isAttachmentEffectLink(uuid)) return;
   linkedSources.add(uuid);
-  if (actor) {
-    if (!uses.has(actor)) uses.set(actor, new Set());
-    uses.get(actor).add(uuid);
-  }
+  if (actor) recordUse(actor, uuid);
   const world = uuid.match(worldPattern);
   if (world) return sourceEffect(game.items.get(world[1].slice(5)), world[2]);
   const entry = packSources.get(uuid) ?? loadPackSource(uuid, uuid.match(packPattern));
@@ -91,7 +116,7 @@ export function attachmentEffectName(effect, source = linkedAttachmentSource(eff
 }
 
 export async function resolveAttachmentSource(effect) {
-  const uuid = referenceUuid(effect);
+  const uuid = sourceUuid(effect);
   if (!isAttachmentEffectLink(uuid)) return null;
   // Re-resolve a pack entry when opening its editor, including after access changed.
   const pack = uuid.match(packPattern);
@@ -116,6 +141,7 @@ export function registerAttachmentEffectLinks() {
   };
   Hooks.on("updateItem", (item, changes) => itemChanged(item, changes));
   Hooks.on("deleteItem", item => itemChanged(item, null, true));
+  Hooks.on("deleteActor", clearAttachmentEffectUses);
   Hooks.on("updateCompendium", (pack, documents, operation) => {
     const ids = new Set(documents.map(doc => doc.documentName === "ActiveEffect" ? doc.parent?.id : doc.id));
     if (operation?.parent?.documentName === "Item") ids.add(operation.parent.id);

@@ -1,7 +1,7 @@
 export const MODULE_ID = "swade-better-combat";
 
-export function combatActionTaken(actor) {
-  globalThis.Hooks?.callAll?.("swadeBetterCombatActionTaken", actor);
+export function combatActionTaken(actor, detail) {
+  globalThis.Hooks?.callAll?.("swadeBetterCombatActionTaken", actor, detail);
 }
 
 export function optionalFlag(document, scope, key) {
@@ -15,6 +15,7 @@ export function optionalFlag(document, scope, key) {
 
 export function calledShotFor(message) {
   const scope = "swade-better-called-shots";
+  if (message?.flags?.[MODULE_ID]?.attack?.bystandersApplied && !message.flags?.[scope]?.shot) return undefined;
   return optionalFlag(message, scope, "shot") ?? message?.significantRoll?.options?.[scope];
 }
 
@@ -30,16 +31,16 @@ export function report(error) {
   ui.notifications.error(error.message, {console: true});
 }
 
-export function tokensFor(message) {
-  const targets = message.getFlag("swade", "targets") ?? [];
+export function tokensFor(message, targets = message.getFlag("swade", "targets") ?? []) {
   return [...new Set(targets.map(target => target.uuid))].map(uuid => foundry.utils.fromUuidSync(uuid)).filter(token => token?.actor);
 }
 
-export function attackSkill(skill) {
+export function attackSkill(skill, {includeAthletics = false} = {}) {
+  const types = includeAthletics ? ["fighting", "shooting", "athletics"] : ["fighting", "shooting"];
   const id = skill?.system?.swid?.toLowerCase();
-  if (["fighting", "shooting"].includes(id)) return id;
+  if (types.includes(id)) return id;
   const name = skill?.name?.trim().toLowerCase();
-  return ["fighting", "shooting"].find(key => name === key || name === game.i18n.localize(
+  return types.find(key => name === key || name === game.i18n.localize(
     "SWADE.Skills." + key[0].toUpperCase() + key.slice(1)
   ).toLowerCase());
 }

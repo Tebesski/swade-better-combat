@@ -1,10 +1,139 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {attackOutcome} from "../scripts/attacks.mjs";
-import {calculateDamage, canApplyDamage, damageTargets, installDamage} from "../scripts/damage.mjs";
+import {applyAutoDamageRoll, calculateDamage, canApplyDamage, damageTargets, installDamage} from "../scripts/damage.mjs";
 import {attackUsesAmmo, firstTraitDieIsOne, powerState, damageOptions, usesBetterCombatAmmo} from "../scripts/equipment.mjs";
 import {parseReach} from "../scripts/targeting-range.mjs";
 import {calledShotFor, optionalFlag} from "../scripts/shared.mjs";
+import {CinematicAttachments} from "../scripts/attachment-cinematic.mjs";
+import {PerspectiveCamera, Vector3} from "../scripts/vendor/three-cinematic.mjs";
+
+test("linked damage resolves the recorded target and never falls back after that token is deleted", () => {
+  const primary = {uuid: "Scene.s.Token.primary", actor: {}};
+  const selected = {uuid: "Scene.s.Token.selected", actor: {}};
+  const tokens = new Map([[primary.uuid, primary], [selected.uuid, selected]]);
+  const previous = {foundry: globalThis.foundry, game: globalThis.game};
+  globalThis.foundry = {utils: {fromUuidSync: uuid => tokens.get(uuid)}};
+  globalThis.game = {user: {targets: new Set([selected])}};
+  try {
+    const message = {getFlag: (scope, field) => scope === "swade" && field === "targets" ? [selected]
+      : field === "damage" ? {targets: [primary, primary]} : undefined};
+    assert.deepEqual(damageTargets(message), [primary]);
+    tokens.delete(primary.uuid);
+    assert.deepEqual(damageTargets(message), []);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test("cinematic pointer updates render at most once per frame and closing cancels the pending draw", () => {
+  const previous = {requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame};
+  let callback, draws = 0, cancelled;
+  globalThis.requestAnimationFrame = schedule => { callback = schedule; return 0; };
+  globalThis.cancelAnimationFrame = id => { cancelled = id; };
+  try {
+    const viewer = Object.create(CinematicAttachments.prototype);
+    viewer.abort = new AbortController();
+    viewer.renderFrame = () => { draws++; };
+    viewer.draw();
+    const first = callback;
+    viewer.draw();
+    assert.equal(callback, first);
+    callback();
+    assert.equal(draws, 1);
+    viewer.draw();
+    viewer.dispose();
+    assert.equal(cancelled, 0);
+    callback();
+    assert.equal(draws, 1);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test("right-click cancels pin placement without saving", () => {
+  let contextMenu;
+  const section = {addEventListener(_name, callback) { contextMenu = callback; }};
+  const viewer = {stage: {closest: () => section}, abort: new AbortController(), selected: {}, press: [4, 5],
+    select(row) { this.selected = row; }, savePins() { assert.fail("Cancelled placement was saved"); }};
+  CinematicAttachments.prototype.bindSurface.call(viewer, {addEventListener() {}});
+  let prevented = 0, stopped = 0;
+  const event = {preventDefault() { prevented++; }, stopPropagation() { stopped++; }};
+  contextMenu(event);
+  assert.equal(viewer.selected, null);
+  assert.equal(viewer.press, null);
+  contextMenu(event);
+  assert.equal(prevented, 1);
+  assert.equal(stopped, 1);
+});
+
+test("releasing a cinematic label only saves if its final position changed", () => {
+  const handlers = {};
+  const header = {addEventListener: (name, fn) => { handlers[name] = fn; }, setPointerCapture() {}};
+  const row = {offsetWidth: 30, offsetHeight: 30};
+  const anchor = {label: [.5, .5]};
+  let saves = 0;
+  CinematicAttachments.prototype.bindLabelDrag.call({
+    editing: true, markers: new Map([[row, {anchor}]]), overlay: {clientWidth: 100, clientHeight: 100},
+    draw() {}, savePins() { saves++; }
+  }, row, header);
+  const event = {pointerId: 1, button: 0, clientX: 50, clientY: 50, target: {closest: () => null}, preventDefault() {}};
+  handlers.pointerdown(event);
+  handlers.pointermove({...event, clientX: 60});
+  handlers.pointermove(event);
+  handlers.lostpointercapture(event);
+  assert.equal(saves, 0);
+  handlers.pointerdown(event);
+  handlers.pointermove({...event, clientX: 60});
+  handlers.lostpointercapture(event);
+  assert.equal(saves, 1);
+  assert.deepEqual(anchor.label, [.6, .5]);
+});
+
+test("moving a cinematic label updates the overlay without redrawing the model or raycasting again", () => {
+  const node = () => ({style: {}, classList: {toggle() {}}});
+  const row = {...node(), offsetWidth: 40, offsetHeight: 20};
+  const marker = {anchor: {point: [0, 0, 0], label: [.25, .5]}, dot: node(), line: node()};
+  const camera = new PerspectiveCamera(36, 1, .025, 12);
+  camera.position.set(0, 0, 2);
+  camera.updateMatrixWorld();
+  let renders = 0, casts = 0;
+  const viewer = Object.assign(Object.create(CinematicAttachments.prototype), {
+    camera, overlay: {clientWidth: 300, clientHeight: 300}, markers: new Map([[row, marker]]),
+    pinPoint: new Vector3(), pinDirection: new Vector3(), pinScreen: new Vector3(), modelDirty: true,
+    renderer: {render() { renders++; }}, ray: {set() {}, intersectObject() { casts++; return []; }}
+  });
+  viewer.renderFrame();
+  assert.equal(renders, 1);
+  assert.equal(casts, 1);
+  marker.anchor.label = [.75, .5];
+  viewer.renderFrame();
+  assert.match(row.style.transform, /225px/);
+  assert.equal(renders, 1);
+  assert.equal(casts, 1);
+  camera.position.x = .2;
+  camera.updateMatrixWorld();
+  viewer.modelDirty = true;
+  viewer.renderFrame();
+  assert.equal(renders, 2);
+  assert.equal(casts, 2);
+});
+
+test("automatic damage returns the committed wounds even if a post-damage integration fails", async t => {
+  const previous = {game: globalThis.game, ui: globalThis.ui};
+  t.after(() => Object.assign(globalThis, previous));
+  const applied = {wounds: 1, shaken: true, damage: 12, state: "damaged"};
+  const failure = new Error("post-damage effect refused");
+  globalThis.game = {user: {isGM: true}, modules: new Map([["swade-better-effects", {api: {
+    async applyAutomaticDamage(_message, _token, {onApplied}) { onApplied(applied); throw failure; }
+  }}]])};
+  const reported = [];
+  globalThis.ui = {notifications: {error: message => reported.push(message)}};
+  const message = {getFlag: () => undefined, significantRoll: {total: 12, ap: 1, options: {rollType: "damage"}}};
+  const token = {actor: {uuid: "test-damage", isOwner: true, type: "npc"}};
+  assert.deepEqual(await applyAutoDamageRoll(message, token), applied);
+  assert.deepEqual(reported, [failure.message]);
+});
 
 test("disabled companion scopes preserve stored data without invoking Foundry's throwing flag getter", () => {
   globalThis.game = {getPackageScopes: () => ["world", "swade"]};
@@ -70,10 +199,13 @@ test("standalone damage commits once per scene token when two GMs submit the sam
   const flags = new Map();
   const message = {significantRoll: {total: 12, options: {rollType: "damage"}},
     getFlag: (_scope, key) => flags.get(key), setFlag: async (_scope, key, value) => flags.set(key, value)};
-  const actor = {uuid: "Actor.victim", type: "npc", isOwner: true, statuses: new Set(), items: [],
+  const actor = {uuid: "Actor.victim", name: "Victim", type: "npc", isOwner: true, statuses: new Set(), items: [],
     system: {stats: {toughness: {value: 8}}, wounds: {value: 0, max: 3}},
-    getFlag: () => undefined, async update(changes) { this.system.wounds.value = changes["system.wounds.value"]; },
-    async toggleActiveEffect(status) { this.statuses.add(status); }};
+    getFlag: () => undefined, async update(changes) { this.system.wounds.value = changes["system.wounds.value"]; return this; },
+    async toggleActiveEffect(status) {
+      assert.equal(this.statuses.has(status), false, "Do not recreate an existing status");
+      this.statuses.add(status);
+    }};
   const token = {id: "target", uuid: "Scene.first.Token.target", actor, parent: {id: "first"}};
   const other = {...token, uuid: "Scene.second.Token.target", parent: {id: "second"}};
   const gm = {id: "gm", isGM: true};
@@ -91,6 +223,28 @@ test("standalone damage commits once per scene token when two GMs submit the sam
   assert.equal(await apply({...request, tokenUuid: other.uuid}, {user: gm}), true);
   assert.equal(await apply(request, {user: gm}), false);
   assert.equal(actor.system.wounds.value, 2);
+
+  const blocked = {...message, getFlag: () => undefined, setFlag: async () => undefined};
+  game.messages.set("blocked", blocked);
+  const warnings = [];
+  globalThis.ui = {notifications: {warn: warning => warnings.push(warning)}};
+  const blockedRequest = {...request, messageId: "blocked"};
+  const update = actor.update;
+  actor.update = async () => undefined;
+  await assert.rejects(apply(blockedRequest, {user: gm}), /prevented the Wound update/);
+  assert.equal(warnings.length, 0);
+  actor.update = update;
+  assert.equal(await apply(blockedRequest, {user: gm}), true);
+  assert.equal(await apply(blockedRequest, {user: gm}), false);
+  assert.equal(actor.system.wounds.value, 3);
+  assert.equal(warnings.length, 1);
+
+  const noEffect = {...message, getFlag: () => undefined, setFlag: async () => assert.fail("Result did not take effect")};
+  game.messages.set("no-effect", noEffect);
+  actor.statuses.clear();
+  actor.toggleActiveEffect = async () => true;
+  await assert.rejects(apply({...request, messageId: "no-effect", values: {...request.values, damage: 8}}, {user: gm}),
+    /could not update Shaken/);
 });
 
 test("a SWADE Tools damage card with a missing recorded target does not pick a token in another scene", () => {

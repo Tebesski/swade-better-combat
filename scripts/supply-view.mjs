@@ -65,7 +65,8 @@ export async function openSupplyView(item, charge = false) {
   if (!info) return;
   const name = info.name || (charge ? "No charge loaded" : info.rounds ? "Untyped ammunition" : "No ammunition loaded");
   const status = charge ? info.name && [info.status, info.capacity && `${info.rounds} / ${info.capacity} charges`,
-    info.timeLeft && `${Math.ceil(info.timeLeft / 60)} min left`].filter(Boolean).join(" · ") : `${info.rounds} / ${info.capacity} rounds`;
+    info.timeLeft && `${Math.ceil(info.timeLeft / 60)} min left`].filter(Boolean).join(" · ")
+    : [`${info.rounds} / ${info.capacity} rounds`, info.shotName].filter(Boolean).join(" · ");
   const description = await supplyDescription(item, info.description);
   const body = `<section class="better-combat-supply-view">${header(info, name, status)}
     ${description ? `<div class="better-combat-supply-description">${description}</div>` : ""}

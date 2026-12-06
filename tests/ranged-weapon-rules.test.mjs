@@ -5,7 +5,7 @@ import {ammoVariant, weaponRangeInput} from "../scripts/equipment.mjs";
 import {damageRangeBand, shotgunDefaults, supplyDamageOverride} from "../scripts/range-damage.mjs";
 import {adjustRecoil, withRecoil} from "../scripts/recoil.mjs";
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "../scripts/running-reload.mjs";
-import {playAttackSound, playCombatSound, playWeaponSound, weaponSound} from "../scripts/weapon-sfx.mjs";
+import {playAttackSound, playCombatSound, playWeaponSound, prepareAttackSound, weaponSound} from "../scripts/weapon-sfx.mjs";
 
 test("wildcard sounds share pending lookups and remember a missing match briefly", async () => {
   let browses = 0;
@@ -34,6 +34,23 @@ test("weapon sounds distinguish single shots, default RoF, custom bursts, and su
   await playAttackSound(item, "alternate", 2);
   await playWeaponSound(item, "suppressiveFire", "rof.formula");
   assert.deepEqual(played, ["rof-2.ogg", "rof-3.ogg", "single.ogg", "single.ogg", "suppression.ogg"]);
+});
+
+test("an attack warms and plays the same wildcard sample, accounting for a late sound override", async () => {
+  const loads = [], plays = [];
+  let path = "assets/prepared-fire-*.ogg";
+  const item = {type: "weapon", system: {}, getFlag: () => ({attack: path})};
+  globalThis.CONFIG = {ux: {FilePicker: {browse: async () => ({files: ["assets/prepared-fire-1.ogg"]})}}};
+  globalThis.game = {audio: {create: ({src}) => ({load: async () => loads.push(src)})}};
+  globalThis.foundry = {audio: {AudioHelper: {play: async ({src}, broadcast) => plays.push([src, broadcast])}}};
+  const prepared = prepareAttackSound(item, "formula", 1, "ranged");
+  assert.equal(await prepared.file, "assets/prepared-fire-1.ogg");
+  assert.deepEqual(loads, ["assets/prepared-fire-1.ogg"]);
+  assert.deepEqual(plays, []);
+  await playAttackSound(item, "formula", 1, "ranged", prepared);
+  path = "muted.ogg";
+  await playAttackSound(item, "formula", 1, "ranged", prepared);
+  assert.deepEqual(plays, [["assets/prepared-fire-1.ogg", true], ["muted.ogg", true]]);
 });
 
 test("mounted sound overrides respect firing modes, toggles, and weapon handling sounds", () => {

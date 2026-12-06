@@ -1,4 +1,4 @@
-import {MODULE_ID, attackSkill, isOffensive, report, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, attackSkill, combatActionTaken, isOffensive, report, wrapMethod} from "./shared.mjs";
 import {getActionKey, withInventory} from "./equipment.mjs";
 import {aimMacroUuid} from "./aim-library.mjs";
 import {suppressionMacroUuid} from "./suppression-library.mjs";
@@ -58,9 +58,10 @@ export async function aim(actor) {
     if (!isTurn() || stamp(combat) !== turn || hasActed()) return ui.notifications.warn(text("EntireTurn"));
     const changes = {[`flags.${MODULE_ID}.${key}`]: state, disabled: false};
     const existing = actor.effects.get(effect.id);
-    if (existing) return existing.update(changes);
-    effect.updateSource(changes);
-    return ActiveEffect.create(effect.toObject(), {parent: actor, keepId: true});
+    if (!existing) effect.updateSource(changes);
+    const applied = await (existing ? existing.update(changes) : ActiveEffect.create(effect.toObject(), {parent: actor, keepId: true}));
+    if (applied) combatActionTaken(actor, {preserveAim: true});
+    return applied;
   });
 }
 
@@ -187,7 +188,9 @@ export function installAim() {
   Hooks.on("createChatMessage", (message, _options, userId) => {
     if (message.rolls?.length) actionTaken(actorFor(message), userId);
   });
-  Hooks.on("swadeBetterCombatActionTaken", actor => actionTaken(actor, game.user.id));
+  Hooks.on("swadeBetterCombatActionTaken", (actor, detail) => {
+    if (!detail?.preserveAim) actionTaken(actor, game.user.id);
+  });
   Hooks.on("swadeConsumeItem", item => {
     if (item.type === "consumable") actionTaken(item.actor, game.user.id);
   });

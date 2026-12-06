@@ -85,6 +85,28 @@ test("movement skips distant token footprints and reuses nearby footprints", () 
   assert.ok(calls.get(mover.uuid) <= 17);
 });
 
+test("movement uses the encounter roster and only samples paths near an eligible enemy", () => {
+  const combat = {};
+  const create = (id, x, disposition, options) => {
+    const document = token(id, x, disposition, options);
+    return {document, combatant: {...document.combatant, token: document, parent: combat}};
+  };
+  const runner = create("runner", 0, 1);
+  const distant = create("distant", 10000, -1, {weapons: [sword]});
+  const {document: mover} = runner;
+  mover.combatant = runner.combatant;
+  Object.defineProperty(distant.document, "combatant", {get: () => assert.fail("searched the roster a second time")});
+  combat.combatants = [runner.combatant, distant.combatant];
+  let sizeReads = 0;
+  mover.getSize = () => { sizeReads++; return {width: 100, height: 100}; };
+  const path = [{x: 0, y: 12000}];
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, path), {entries: [], exits: []});
+  assert.equal(sizeReads, 2);
+  distant.document.x = 100;
+  assert.deepEqual(movementOpportunities(mover, {x: 0, y: 0}, path), {entries: [], exits: [distant.document]});
+  assert.ok(sizeReads > 2);
+});
+
 test("movement ignores either incapacitated token and requires the same encounter", () => {
   const mover = token("mover", 0, 1);
   const guard = token("guard", 100, -1, {weapons: [sword]});

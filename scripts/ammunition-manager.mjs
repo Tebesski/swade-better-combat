@@ -1,5 +1,7 @@
 import {MODULE_ID, report} from "./shared.mjs";
-import {ammoChoices, ammoState, ammoStockSnapshot, isCombatSupply, reloadAmmo, supplyFits, unloadAmmo, usesBetterCombatAmmo, whole} from "./equipment.mjs";
+import {ammoChoices, ammoLoadPlan, ammoState, ammoStockSnapshot, isCombatSupply, isShot, reloadAmmo, supplyData, supplyFits, supplyIdentity,
+  unloadAmmo, usesBetterCombatAmmo, whole} from "./equipment.mjs";
+import {magazineNames} from "./magazine-profile.mjs";
 import {supplySummary} from "./supply-view.mjs";
 import {attachedItems} from "./attachments.mjs";
 
@@ -9,6 +11,43 @@ const windows = new WeakMap();
 export function canManageAmmo(item) {
   return !!(item?.isOwner && item.actor?.isOwner && usesBetterCombatAmmo(item)
     && (whole(item.system.shots) || ammoState(item).rounds));
+}
+
+export function isAmmunitionDrop(weapon, source) {
+  return !!(weapon?.actor?.isOwner && weapon.isOwner && usesBetterCombatAmmo(weapon)
+    && source && source.actor?.uuid === weapon.actor.uuid && weapon.actor.items.get(source.id) === source
+    && isCombatSupply(source) && supplyIdentity(source, {legacy: source.name === weapon.system.ammo})?.kind === "ammo");
+}
+
+export async function promptAmmunitionDrop(weapon, source) {
+  const plan = ammoLoadPlan(weapon, source.id, Infinity, {onlySource: true});
+  if (!plan) {
+    if (isShot(source) && magazineNames(supplyData(source).forMagazines).length
+      && (weapon.system.reloadType === "magazine" || ammoState(weapon).magazine)) {
+      ui.notifications.warn("Eject the magazine first, then drop the Shot onto a compatible magazine in inventory.");
+      return;
+    }
+    ui.notifications.warn(`${source.name} cannot be loaded into ${weapon.name}. Check compatibility, capacity, and available rounds.`);
+    return;
+  }
+  if (plan.state.rounds && !plan.state.profile) {
+    ui.notifications.warn("Eject the untyped rounds before loading this ammunition.");
+    return;
+  }
+  const {choice, state, loaded, same, count} = plan;
+  const replace = !same && (state.rounds || state.magazine);
+  const action = replace ? "Replace ammunition" : "Load ammunition";
+  const escape = foundry.utils.escapeHTML;
+  const confirm = await DialogV2.confirm({
+    window: {title: action}, classes: ["standard-form", "better-combat-ammo-window"], modal: true, rejectClose: false,
+    content: `<p>Load <strong>${count} ${count === 1 ? "round" : "rounds"}</strong> of ${escape(choice.profile.shotName ?? choice.profile.name)} into ${escape(weapon.name)}?</p>`
+      + (replace ? "<p>The currently loaded ammunition will be returned to inventory.</p>" : ""),
+    yes: {label: replace ? "Replace" : "Load"}, no: {label: "Cancel"}
+  });
+  if (confirm !== true) return;
+  const changed = await reloadAmmo(weapon, source.id, count,
+    {loaded, variant: choice.variant, capacity: choice.capacity, exact: true, onlySource: true});
+  if (changed === false) ui.notifications.warn("The loaded ammunition or reserve changed. Drop the ammunition again to review the new amounts.");
 }
 
 class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
@@ -49,10 +88,12 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
     this.preview = {loaded, selected, maximum, fixedAmount, canApply, canEject};
     const changes = supplySummary(selected?.profile);
     const loadedName = profile?.name ?? (rounds ? "Untyped rounds" : "Empty");
+    const loadedShot = magazine && rounds ? profile?.shotName ?? (profile ? "Standard rounds" : "Untyped rounds") : null;
     const choices = stock.map(choice => ({key: choice.key, name: choice.profile.name, selected: choice === selected, blocked: choice.exceedsLimit,
-        stockLabel: choice.magazine ? `${choice.rounds}/${choice.capacity} charges${choice.quantity > 1 ? ` ×${choice.quantity}` : ""}`
+        stockLabel: choice.magazine ? [choice.profile.shotName,
+          `${choice.rounds}/${choice.capacity} rounds${choice.quantity > 1 ? ` ×${choice.quantity}` : ""}`].filter(Boolean).join(" · ")
           : `${choice.reserve} available`}));
-    return {rounds, capacity, loadedName, canEject, canPick: stock.length > 1 || choices.some(choice => choice.blocked), hasLoadable: !!selected,
+    return {rounds, capacity, loadedName, loadedShot, canEject, canPick: stock.length > 1 || choices.some(choice => choice.blocked), hasLoadable: !!selected,
       choices,
       maximum, amount, changes, fixedAmount, canApply,
       note: canApply ? "" : rounds && !profile ? "Eject the untyped rounds to reload."

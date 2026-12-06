@@ -4,10 +4,55 @@
       <img src="{{item.img}}" alt=""><span>{{item.name}}</span>
     </button>
   {{/inline}}
+  {{#if (or showCinematic canConfigureModel)}}
+    <div class="better-combat-cinematic-toolbar" aria-label="Attachment view controls">
+      {{#if showCinematic}}<h2>{{weaponName}}</h2>{{/if}}
+      {{#if canConfigureModel}}
+        {{#if showCinematic}}
+          <a role="button" class="better-combat-cinematic-edit-pins" data-action="cinematicPins" tabindex="-1"
+            aria-pressed="{{#if editingPins}}true{{else}}false{{/if}}" aria-disabled="true">
+            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i> Edit pins
+          </a>
+          {{#if isGM}}<button type="button" class="icon" data-action="slots" aria-label="Configure slots" data-tooltip-text="Configure slots"><i class="fa-solid fa-table-cells" aria-hidden="true"></i></button>{{/if}}
+        {{/if}}
+        <button type="button" class="icon" data-action="cinematicModel" aria-label="Choose 3D model" data-tooltip-text="Choose 3D model">
+          <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+        </button>
+        {{#if cinematic.path}}
+          <button type="button" class="icon" data-action="cinematic" aria-pressed="{{showCinematic}}"
+            aria-label="{{#if showCinematic}}Disable cinematic view{{else}}Enable cinematic view{{/if}}"
+            data-tooltip-text="{{#if showCinematic}}Disable cinematic view{{else}}Enable cinematic view{{/if}}">
+            <i class="fa-solid {{#if showCinematic}}fa-list{{else}}fa-cube{{/if}}" aria-hidden="true"></i>
+          </button>
+        {{/if}}
+      {{/if}}
+      {{#if showCinematic}}
+        <button type="button" class="icon" data-action="closeCinematic" aria-label="Close attachments" data-tooltip-text="Close attachments">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      {{/if}}
+    </div>
+  {{/if}}
+  {{#if showCinematic}}
+    <div class="better-combat-cinematic-stage" data-cinematic-stage>
+      <div class="better-combat-cinematic-canvas" data-cinematic-canvas></div>
+      <div class="better-combat-cinematic-overlay" data-cinematic-overlay></div>
+      <p class="better-combat-cinematic-status" role="status">Loading 3D model…</p>
+    </div>
+  {{/if}}
+  {{#if showCinematic}}<div class="better-combat-cinematic-slot-list">{{/if}}
+  {{#unless showCinematic}}
+    {{#if chassis}}<p class="hint">{{chassis.used}} / {{chassis.capacity}} modification spaces used</p>{{/if}}
+  {{/unless}}
   {{#each slots}}
-    <div class="better-combat-attachment-row" data-slot-type="{{type}}" data-slot-index="{{index}}" data-slot-occupant="{{item.id}}">
+    <div class="better-combat-attachment-row{{#if reserved}} is-reserved{{/if}}" data-slot-type="{{type}}" data-slot-index="{{index}}" data-slot-occupant="{{item.id}}">
       <span class="better-combat-attachment-label">{{label}}</span>
-      {{#if item}}
+      {{#if reserved}}
+        <span class="better-combat-attachment-link" data-tooltip-text="{{item.name}} · Space {{reserved.position}} of {{reserved.space}}">
+          <img src="{{item.img}}" alt=""><span>{{item.name}}</span>
+        </span>
+        <small>Space {{reserved.position}} / {{reserved.space}}</small>
+      {{else if item}}
         {{> mountedItem}}
         {{#if ../editable}}
           <button type="button" class="icon" data-action="pick" data-slot-label="{{label}}" aria-label="Choose attachment for {{label}}" aria-haspopup="dialog" aria-expanded="false" data-tooltip-text="Choose attachment">
@@ -24,7 +69,7 @@
       {{/if}}
     </div>
   {{else}}
-    <p class="hint">No attachment slots configured.</p>
+    {{#unless showCinematic}}<p class="hint">No attachment slots configured.</p>{{/unless}}
   {{/each}}
   {{#each overflow}}
     <div class="better-combat-attachment-row">
@@ -37,6 +82,9 @@
       {{/if}}
     </div>
   {{/each}}
-  {{#if showDrop}}<p class="hint" data-attachment-drop>Click a slot to equip from inventory. You can also drop an attachment into a slot.</p>{{/if}}
-  {{#if isGM}}<button type="button" data-action="slots">Configure slots</button>{{/if}}
+  {{#unless showCinematic}}
+    {{#if showDrop}}<p class="hint" data-attachment-drop>Click a slot to equip from inventory. You can also drop an attachment into a slot.</p>{{/if}}
+    {{#if isGM}}<button type="button" data-action="slots">Configure slots</button>{{/if}}
+  {{/unless}}
+  {{#if showCinematic}}</div>{{/if}}
 </section>

@@ -31,7 +31,7 @@
 }
 .better-combat-magazine-fields { grid-column: 1 / -1; }
 .better-combat-magazine-fields[hidden] { display: none !important; }
-.better-combat-ammo-sheet-body [data-ammo-range][hidden] { display: none !important; }
+.better-combat-ammo-sheet-body :is([data-ammo-range], [data-shot-only], [data-not-shot])[hidden] { display: none !important; }
 .better-combat-ammo-sheet-body :is(label, input, select) { min-width: 0; }
 .better-combat-ammo-note-field { display: grid; gap: .2rem; }
 .better-combat-ammo-note-field textarea { width: 100%; }
@@ -48,6 +48,7 @@
   border-radius: .35rem;
 }
 .better-combat-ammo-loaded > p { flex: 1; overflow-wrap: anywhere; }
+.better-combat-loaded-shot { display: block; }
 .better-combat-ammo-drop {
   padding: .85rem .5rem;
   border: 1px dashed var(--color-border, currentColor);
@@ -98,6 +99,10 @@
 :is(.better-combat-powered-action, .better-combat-powered-behavior)[open] > summary { margin-bottom: .45rem; }
 .better-combat-attachment-overrides > details + details { margin-top: .35rem; }
 .better-combat-attachment-effect-list:has(li) { margin-top: .35rem; }
+.better-combat-attachment-fit { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: .7rem; }
+.better-combat-attachment-fit .form-group { min-inline-size: 0; }
+.better-combat-attachment-fit input[type=number] { inline-size: 4.5rem; }
+.better-combat-chassis-rules { margin-block: 0; }
 .better-combat-attachment-effect-remove { display: grid; place-items: center; min-height: 1.5rem; }
 .better-combat-attachment-footer { padding-top: .45rem; }
 .better-combat-attachment-footer button { width: 100%; }
@@ -327,6 +332,56 @@
 .better-combat-sfx-rule + .better-combat-sfx-rule { margin-top: .5rem; }
 .better-combat-weapon-sfx :is(label, file-picker) { min-width: 0; }
 .better-combat-weapon-sfx label { display: grid; gap: .2rem; }
+
+.better-combat-sfx-engine .dialog-form {
+  min-height: 0;
+}
+.better-combat-sfx-engine .dialog-content {
+  max-height: 65vh;
+  overflow: auto;
+  display: grid;
+  gap: .5rem;
+}
+.better-combat-sfx-engine :is(.better-combat-sfx-engine-list, .better-combat-sfx-engine-sounds, .better-combat-sfx-engine-body) {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+}
+.better-combat-sfx-engine details {
+  border: 1px solid var(--color-border-light-2);
+  border-radius: .3rem;
+  min-width: 0;
+}
+.better-combat-sfx-engine summary {
+  padding: .4rem .55rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.better-combat-sfx-engine .better-combat-sfx-engine-body { padding: 0 .55rem .55rem; }
+.better-combat-sfx-engine label {
+  display: grid;
+  gap: .2rem;
+  min-width: 0;
+}
+.better-combat-sfx-engine :is(input, select, file-picker) { min-width: 0; }
+.better-combat-sfx-engine .better-combat-sfx-engine-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+}
+.better-combat-sfx-engine .better-combat-sfx-engine-inline {
+  display: flex;
+  align-items: end;
+  gap: .35rem;
+}
+.better-combat-sfx-engine .better-combat-sfx-engine-inline label { flex: 1; }
+.better-combat-sfx-engine :is([data-sfx-attack], [data-sfx-effect], [data-sfx-warning], [data-sfx-directory])[hidden] { display: none; }
+.better-combat-sfx-engine p { margin: 0; }
+.better-combat-sfx-engine .better-combat-sfx-engine-warning {
+  color: var(--color-text-warning, var(--color-text-primary));
+  overflow-wrap: anywhere;
+}
 .better-combat-attachment-row, .better-combat-slot-edit {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -341,6 +396,7 @@
 }
 .better-combat-attachment-label { overflow-wrap: anywhere; font-weight: 600; }
 .better-combat-attachment-row .icon { inline-size: var(--button-size, 2rem); }
+.better-combat-attachment-row.is-reserved { opacity: .65; filter: grayscale(1); }
 .better-combat-slot-edit { grid-template-columns: minmax(0, 1fr) 4rem auto; margin-block: .25rem; }
 .better-combat-mount-type { display: grid; gap: .25rem; margin-bottom: .65rem; }
 .better-combat-attachment-link { display: flex; justify-content: start; min-width: 0; gap: .4rem; }
@@ -351,6 +407,201 @@
   border-radius: .35rem;
   background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgb(100 90 75 / .09) 6px 12px);
   border: 1px dashed var(--color-border, currentColor);
+}
+.better-combat-cinematic-toolbar { display: flex; gap: .35rem; justify-content: end; }
+.better-combat-cinematic-toolbar [aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--color-border-highlight, #739ac4);
+}
+.better-combat-cinematic-stage {
+  position: relative;
+  block-size: clamp(16rem, 42dvh, 23rem);
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid #536477;
+  border-radius: .45rem;
+  background: radial-gradient(ellipse at center, #526779, #202a36 74%, #141b24);
+  color: #eef5fb;
+  container-type: inline-size;
+}
+.better-combat-cinematic-canvas, .better-combat-cinematic-overlay { position: absolute; inset: 0; }
+.better-combat-cinematic-canvas canvas { display: block; cursor: grab; }
+.better-combat-cinematic-canvas canvas:active { cursor: grabbing; }
+.better-combat-cinematic-stage.is-placing-pin .better-combat-cinematic-canvas canvas {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M8 3h8v2l-2 2v4l3 3v2h-4v5l-1 2-1-2v-5H7v-2l3-3V7L8 5Z' fill='%23eef5fb' stroke='%23141b24' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E") 12 22, crosshair;
+}
+.better-combat-cinematic-overlay, .better-combat-cinematic-status { pointer-events: none; }
+.better-combat-cinematic-status {
+  position: absolute;
+  inset: auto .55rem .45rem;
+  margin: 0;
+  text-align: center;
+  font-size: var(--font-size-12);
+  color: #dbe8f5;
+  text-shadow: 0 1px 4px #141b24;
+}
+.better-combat-cinematic-overlay .better-combat-attachment-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  inline-size: min(43cqw, 11.5rem);
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: .2rem;
+  padding: .3rem;
+  border: 1px solid #758ba4;
+  border-radius: .35rem;
+  background: #182535ed;
+  box-shadow: 0 3px 9px #0006;
+  color: #eef5fb;
+}
+.better-combat-cinematic-overlay .better-combat-attachment-label { grid-column: 1 / -1; color: #b8dafa; }
+.better-combat-cinematic-overlay .better-combat-attachment-drop { grid-column: 1 / -1; }
+.better-combat-cinematic-overlay button {
+  --button-size: 1.55rem;
+  min-block-size: var(--button-size);
+  background: #26384e;
+  border-color: #61788f;
+  color: #eef5fb;
+}
+.better-combat-cinematic-overlay button:hover { background: #384e69; }
+.better-combat-cinematic-dot, .better-combat-cinematic-line { position: absolute; top: 0; left: 0; background: #d1e9ff; }
+.better-combat-cinematic-line { transform-origin: left center; block-size: 1px; }
+.better-combat-cinematic-dot { inline-size: 5px; block-size: 5px; border-radius: 50%; box-shadow: 0 0 4px #8ac9ff; }
+.better-combat-cinematic-dot.is-occluded, .better-combat-cinematic-line.is-occluded { opacity: .3; }
+.better-combat-cinematic-pin {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.15rem;
+  min-block-size: 1.15rem;
+  margin-inline-start: .3rem;
+  vertical-align: middle;
+  color: #eef5fb;
+  font-size: .8rem;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  text-decoration: none;
+}
+.better-combat-cinematic-pin:hover,
+.better-combat-cinematic-pin[aria-pressed="true"] { color: #fff; }
+.better-combat-attachment-manager.is-pinning .better-combat-cinematic-overlay .better-combat-attachment-label { cursor: move; touch-action: none; }
+.better-combat-attachments-window.is-cinematic {
+  position: fixed;
+  inset: 0 !important;
+  inline-size: 100vw !important;
+  block-size: 100dvh !important;
+  max-inline-size: none;
+  max-block-size: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent !important;
+  backdrop-filter: blur(7px);
+  box-shadow: none;
+  overflow: hidden;
+}
+.better-combat-attachments-window.is-cinematic::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: rgb(8 13 20 / .74);
+  animation: better-combat-backdrop-in 220ms ease-out both;
+}
+.better-combat-attachments-window.is-cinematic > .window-header,
+.better-combat-attachments-window.is-cinematic > .window-resize-handle { display: none; }
+.better-combat-attachments-window.is-cinematic > .window-content {
+  position: relative;
+  max-block-size: none;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+}
+.is-cinematic .better-combat-attachment-manager {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+}
+.is-cinematic .better-combat-cinematic-toolbar {
+  position: absolute;
+  z-index: 2;
+  top: clamp(.6rem, 3vh, 2rem);
+  inset-inline: clamp(.6rem, 3vw, 2rem);
+  align-items: center;
+}
+.is-cinematic .better-combat-cinematic-toolbar h2 {
+  margin: 0 auto 0 0;
+  border: 0;
+  font-size: clamp(1.15rem, 2.5vw, 1.8rem);
+  color: #eef5fb;
+  text-shadow: 0 2px 8px #101620;
+}
+.is-cinematic :is(.better-combat-cinematic-toolbar button, .better-combat-cinematic-edit-pins, .better-combat-cinematic-slot-list button) {
+  background: #202c3aed;
+  color: #eef5fb;
+  border-color: #61788f;
+}
+.is-cinematic :is(.better-combat-cinematic-toolbar button, .better-combat-cinematic-edit-pins, .better-combat-cinematic-slot-list button):hover { background: #384e69; }
+.better-combat-cinematic-edit-pins {
+  border: 1px solid #61788f;
+  border-radius: .25rem;
+  text-decoration: none;
+}
+.better-combat-cinematic-edit-pins {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-block-size: var(--button-size, 2rem);
+  padding-inline: .55rem;
+  cursor: pointer;
+}
+.better-combat-cinematic-edit-pins[aria-disabled="true"] { opacity: .5; cursor: default; }
+.better-combat-cinematic-edit-pins:focus-visible, .better-combat-cinematic-pin:focus-visible {
+  outline: 2px solid #b8dafa;
+  outline-offset: 2px;
+}
+.is-cinematic .better-combat-cinematic-stage {
+  inline-size: min(76rem, 97vw);
+  block-size: min(81dvh, 53rem);
+  border: 0;
+  background: radial-gradient(ellipse at 50% 49%, rgb(114 143 169 / .14), transparent 65%);
+}
+.is-cinematic .better-combat-cinematic-canvas canvas { opacity: 0; }
+.is-cinematic .is-model-ready .better-combat-cinematic-canvas canvas {
+  animation: better-combat-model-in 350ms cubic-bezier(.2, .8, .25, 1) both;
+}
+.is-cinematic .better-combat-cinematic-slot-list {
+  position: absolute;
+  z-index: 1;
+  bottom: clamp(.55rem, 2vh, 1.25rem);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  gap: .3rem;
+  inline-size: min(95vw, 28rem);
+  max-block-size: 33dvh;
+  overflow: auto;
+  padding: .35rem .7rem;
+  border: 1px solid #61788f;
+  border-radius: .35rem;
+  background: #182535f5;
+  color: #eef5fb;
+}
+.is-cinematic .better-combat-cinematic-slot-list:not(:has(> .better-combat-attachment-row)) { display: none; }
+.is-cinematic .better-combat-cinematic-stage:not(.is-model-ready, .is-model-failed) + .better-combat-cinematic-slot-list {
+  display: none;
+}
+@keyframes better-combat-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes better-combat-model-in {
+  from { opacity: 0; transform: translateY(.65rem) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .better-combat-attachments-window.is-cinematic::before { animation: none; }
+  .is-cinematic .is-model-ready .better-combat-cinematic-canvas canvas { animation: none; opacity: 1; }
 }
 .better-combat-attachment-action {
   display: grid;

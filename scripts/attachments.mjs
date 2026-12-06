@@ -1,12 +1,12 @@
 import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
 import {projectAttachmentEffects} from "./attachment-effects.mjs";
 import {clearAttachmentEffectUses} from "./attachment-effect-links.mjs";
+import {MOD_SLOT, chassisConfig, chassisMod, chassisMounts, chassisOperating, checkChassisFit} from "./chassis.mjs";
 
 export const ATTACHMENT_TYPE = `${MODULE_ID}.attachment`;
 export const STANDARD_SLOTS = Object.freeze(["scope", "muzzle", "stock", "grip", "magazine", "underbarrel", "weapon"]);
-const protectiveSlots = {armor: ["lining", "plating", "harness", "accessory"], shield: ["boss", "rim", "grip", "accessory"]};
 const attachmentHosts = new Set(["weapon", "armor", "shield"]);
-export const ATTACHMENT_SLOTS = [...new Set([...STANDARD_SLOTS, ...Object.values(protectiveSlots).flat()])];
+export const ATTACHMENT_SLOTS = [...STANDARD_SLOTS, "lining", "plating", "harness", "accessory", "boss", "rim"];
 export const isAttachmentHost = item => attachmentHosts.has(item?.type);
 export const attachmentFlag = item => item?.getFlag?.(MODULE_ID, "attachment") ?? {};
 export const attachmentTogglePrefix = "bc-toggle-";
@@ -16,12 +16,25 @@ const functionalAttachment = item => item.type === ATTACHMENT_TYPE && attachment
 export const normalizeSlot = value => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
 export const slotType = item => item?.type === "weapon" ? normalizeSlot(attachmentFlag(item).slot || "weapon")
   : item?.type === ATTACHMENT_TYPE ? normalizeSlot(attachmentFlag(item).slot || "scope") : "";
+export function attachmentSpace(item) {
+  if (item.type !== ATTACHMENT_TYPE) return 1;
+  const space = Number(attachmentFlag(item).space ?? chassisMod(item)?.spaces ?? 1);
+  return Number.isSafeInteger(space) && space > 0 ? space : 1;
+}
+
+export function occupiedAttachmentSpaces(items, type) {
+  return items.reduce((total, item) => total + (slotType(item) === type ? attachmentSpace(item) : 0), 0);
+}
 
 export function attachmentSlots(weapon) {
   const saved = weapon.getFlag(MODULE_ID, "attachmentSlots");
+  const chassis = chassisConfig(weapon);
+  if (chassis) {
+    const mounts = chassisMounts(attachedItems(weapon));
+    return {[MOD_SLOT]: chassis.spaces, ...(mounts && {weapon: mounts})};
+  }
   if (Array.isArray(saved)) return Object.fromEntries(saved.map(({slot, limit}) => [slot, limit]));
-  return saved
-    ?? Object.fromEntries((protectiveSlots[weapon.type] ?? STANDARD_SLOTS).map(key => [key, 1]));
+  return saved ?? {};
 }
 
 const preparing = new WeakMap();
@@ -74,7 +87,7 @@ export function installAttachmentPreparation() {
     try {
       for (const item of this.items) if (isAttachmentHost(item)) {
         const children = byHost.get(item.id) ?? [];
-        projectAttachmentEffects(item, mountedItems.has(item.id) ? [] : children.filter(functionalAttachment));
+        projectAttachmentEffects(item, mountedItems.has(item.id) ? [] : usableAttachments(item, children));
       }
       const result = original(...args);
       if (index.items === this.items && index.size === this.items.size) prepared.set(this, index);
@@ -104,8 +117,34 @@ export function mountParent(item) {
 }
 
 export function attachmentFlags(item) {
-  return [...new Set(attachedItems(item).filter(functionalAttachment)
-    .flatMap(child => attachmentFlag(child).flags ?? []))];
+  return [...new Set(usableAttachments(item, attachedItems(item)).flatMap(child => attachmentFlag(child).flags ?? []))];
+}
+
+export function chassisCarryMultiplier(actor) {
+  const mule = actor.itemTypes?.armor?.some(host => {
+    if (!chassisConfig(host)) return false;
+    const children = attachedItems(host);
+    return chassisOperating(host, children) && children.some(item => chassisMod(item)?.group === "mule-pack");
+  });
+  return mule ? 8 / 5 : 1;
+}
+
+export function addChassisSkillModifiers(actor, skill, _roll, modifiers) {
+  for (const host of actor.itemTypes?.armor ?? []) {
+    if (!chassisConfig(host)) continue;
+    for (const item of usableAttachments(host, attachedItems(host))) {
+      const bonus = chassisMod(item)?.skill;
+      if (!bonus) continue;
+      const localized = game.i18n.localize("SWADE.Skills." + bonus.name);
+      if (skill?.system.swid === bonus.name.toLowerCase() || skill?.name === localized || skill?.name === bonus.name)
+        modifiers.push({label: item.name, value: bonus.value});
+    }
+  }
+}
+
+function usableAttachments(host, children) {
+  const power = chassisConfig(host) && chassisOperating(host, children);
+  return children.filter(item => functionalAttachment(item) && (!chassisMod(item)?.requiresPower || power));
 }
 
 export function overrideDamageDice(formula = "", count, die) {
@@ -119,13 +158,16 @@ export function overrideDamageDice(formula = "", count, die) {
 export function attachmentModifiers(weapon, children = attachedItems(weapon)) {
   const stats = {}, actions = {}, templates = {}, penalties = {}, sources = {};
   let recoil = 0;
+  const chassis = chassisConfig(weapon);
+  const powered = chassis && chassisOperating(weapon, children);
   for (const item of children) {
     if (item.type !== ATTACHMENT_TYPE) continue;
     const data = attachmentFlag(item);
+    const mod = chassisMod(item);
     if (data.toggleable) actions[attachmentTogglePrefix + item.id] = {
       name: `Toggle: ${item.name}`, type: "macro", resourcesUsed: 0, resolved: true
     };
-    if (!attachmentEnabled(item)) continue;
+    if (!attachmentEnabled(item) || mod?.requiresPower && !powered) continue;
     recoil += Number(data.recoil) || 0;
     for (const [key, value] of Object.entries(data.stats ?? {})) {
       if (value != null && value !== "") {
@@ -142,7 +184,15 @@ export function attachmentModifiers(weapon, children = attachedItems(weapon)) {
     for (const [band, value] of Object.entries(data.penalties ?? {})) {
       penalties[band] = (penalties[band] ?? 0) + Number(value);
     }
-    for (const [key, action] of Object.entries(data.actions ?? {})) actions[`bc-${item.id}-${key}`] = {...action};
+    const actionKey = mod?.sharedActions ? `chassis-${mod.group}` : item.id;
+    for (const [key, action] of Object.entries(data.actions ?? {})) actions[`bc-${actionKey}-${key}`] = {...action};
+  }
+  if (chassis) {
+    const panels = children.filter(item => chassisMod(item)?.group === "armor-panel" && attachmentEnabled(item));
+    if (panels.length) {
+      stats.armor = (stats.armor ?? Number(weapon._source?.system?.armor ?? weapon.system.armor)) + panels.length;
+      sources.armor = panels[0].name;
+    }
   }
   return {stats, actions, templates, penalties, sources, recoil};
 }
@@ -154,7 +204,8 @@ export function applyAttachments(item) {
     const {CARRIED, MAIN_HAND, TWO_HANDS} = CONFIG.SWADE.CONST.EQUIP_STATE;
     // The host may still be preparing its own data in this pass.
     const held = Number(host._source.system.equipStatus);
-    item.system.equipStatus = held === TWO_HANDS ? TWO_HANDS : held > CARRIED ? MAIN_HAND : CARRIED;
+    item.system.equipStatus = chassisConfig(host) && !chassisOperating(host, attachedItems(host)) ? CARRIED
+      : held === TWO_HANDS ? TWO_HANDS : held > CARRIED ? MAIN_HAND : CARRIED;
   }
   const children = attachedItems(item);
   if (!children.length) return;
@@ -175,11 +226,27 @@ export function requiresTwoHands(item) {
   return attachmentModifiers(item).stats.twoHanded ?? item.getFlag(MODULE_ID, "requiresTwoHands") === true;
 }
 
+export function attachmentFit(weapon, replacing) {
+  if (!isAttachmentHost(weapon) || mountParent(weapon)) return () => false;
+  const limits = attachmentSlots(weapon);
+  const other = attachedItems(weapon).filter(entry => entry !== replacing);
+  const used = new Map();
+  for (const item of other) {
+    const type = slotType(item);
+    used.set(type, (used.get(type) ?? 0) + attachmentSpace(item));
+  }
+  const chassis = chassisConfig(weapon);
+  return item => {
+    const type = slotType(item);
+    if (!type || item.uuid === weapon.uuid || mountParent(item) || attachedItems(item).length
+      || (used.get(type) ?? 0) + attachmentSpace(item) > (Number(limits[type]) || 0)) return false;
+    if (chassis) return type === (item.type === "weapon" ? "weapon" : MOD_SLOT) && checkChassisFit(item, other);
+    return !chassisMod(item);
+  };
+}
+
 export function canMount(weapon, item, replacing) {
-  const type = slotType(item);
-  if (!isAttachmentHost(weapon) || !type || item.uuid === weapon.uuid || mountParent(weapon) || mountParent(item) || attachedItems(item).length) return false;
-  const limit = Number(attachmentSlots(weapon)[type]) || 0;
-  return attachedItems(weapon).filter(entry => entry !== replacing && slotType(entry) === type).length < limit;
+  return attachmentFit(weapon, replacing)(item);
 }
 
 export function attachmentLayout(weapon) {
@@ -198,6 +265,18 @@ export function attachmentLayout(weapon) {
     const slot = groups.get(entry.type)?.find(slot => !slot.item);
     if (slot) slot.item = entry.item;
     else overflow.push(entry);
+  }
+  for (const slots of groups.values()) {
+    for (const anchor of slots.filter(slot => slot.item)) {
+      const space = attachmentSpace(anchor.item);
+      if (space === 1) continue;
+      const after = [...slots.slice(anchor.index + 1), ...slots.slice(0, anchor.index)];
+      const free = after.filter(slot => !slot.item);
+      for (const [index, slot] of free.slice(0, space - 1).entries()) {
+        slot.item = anchor.item;
+        slot.reserved = {position: index + 2, space};
+      }
+    }
   }
   return {slots: [...groups.values()].flat(), overflow};
 }

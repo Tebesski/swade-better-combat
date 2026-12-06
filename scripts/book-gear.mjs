@@ -5,11 +5,21 @@ async function installIncludedAttachments(item, userId) {
   if (userId !== game.user.id || !item.actor || !isAttachmentHost(item)) return;
   const refs = item.getFlag(MODULE_ID, "bookGear")?.installed;
   if (!refs?.length) return;
-  const existing = attachedItems(item).map(child => child.getFlag(MODULE_ID, "bookGear")?.installedFrom);
+  const existing = new Map();
+  for (const child of attachedItems(item)) {
+    const uuid = child.getFlag(MODULE_ID, "bookGear")?.installedFrom;
+    if (uuid) existing.set(uuid, (existing.get(uuid) ?? 0) + 1);
+  }
   const updates = [];
-  for (const uuid of new Set(refs)) {
-    if (existing.includes(uuid)) continue;
-    const template = await foundry.utils.fromUuid(uuid);
+  const templates = new Map();
+  for (const uuid of refs) {
+    const count = existing.get(uuid) ?? 0;
+    if (count) {
+      existing.set(uuid, count - 1);
+      continue;
+    }
+    if (!templates.has(uuid)) templates.set(uuid, await foundry.utils.fromUuid(uuid));
+    const template = templates.get(uuid);
     if (!template || ![MODULE_ID + ".attachment", "weapon"].includes(template.type)) continue;
     const data = template.toObject();
     delete data._id;

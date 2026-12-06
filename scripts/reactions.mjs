@@ -11,15 +11,15 @@ const counterattacks = new Set();
 const blocked = ["shaken", "stunned", "bound", "incapacitated", "dead", "defeated", "asleep", "unconscious",
   "paralyzed", "paralysed", "petrified", "restrained"];
 const swid = name => String(name ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
-const hasEdge = (actor, key) => actor?.itemTypes?.edge?.some(item =>
-  [swid(item.system.swid), swid(item.name)].includes(key));
+const itemsOfType = (actor, type) => (actor?.items?.documentsByType ?? actor?.itemTypes)?.[type] ?? [];
+const hasEdge = (actor, key) => itemsOfType(actor, "edge").some(item => swid(item.system.swid) === key || swid(item.name) === key);
 const creature = token => ["character", "npc"].includes(token?.actor?.type);
 const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
 const authority = user => (game.users.activeGM ?? user)?.id === game.user.id;
 
-function encounterFor(token) {
+function encounterFor(token, combatant) {
   if (!creature(token)) return null;
-  const combatant = token.combatant;
+  combatant ??= token.combatant;
   if (!combatant || combatant.token?.uuid !== token.uuid || combatant.isDefeated || combatant.isIncapacitated
     || token.actor.statuses.has("incapacitated")) return null;
   return combatant.parent;
@@ -30,14 +30,14 @@ function shareEncounter(a, b) {
   return !!encounter && encounter === encounterFor(b);
 }
 
-export function freeAttackReach(token) {
+export function freeAttackReach(token, combatant = token?.combatant) {
   const actor = token?.actor;
-  if (!creature(token) || token.combatant?.isDefeated || blocked.some(status => actor.statuses.has(status))
+  if (!creature(token) || combatant?.isDefeated || blocked.some(status => actor.statuses.has(status))
     || globalThis.Hooks?.call?.("swadeBetterCombatCanReact", actor, token) === false) return 0;
   const martial = hasEdge(actor, "martial-artist") || hasEdge(actor, "martial-warrior");
   let reach = martial ? 1 : 0;
   const label = game.i18n.localize("SWADE.Reach");
-  for (const item of actor.itemTypes?.weapon ?? []) {
+  for (const item of itemsOfType(actor, "weapon")) {
     if (!item.system.isMelee) continue;
     const natural = optionalFlag(item, "swade-grid-inventory", "naturalWeapon") || item.system.isNaturalWeapon;
     if (!item.isReadied && !natural) continue;
@@ -62,19 +62,25 @@ export function voluntarySegment(waypoint, action = {}) {
   return !action.teleport && waypoint.action !== "displace" && !/^(?:forced|push|knockback|dragged)(?:-|$)/i.test(waypoint.action ?? "");
 }
 
-function* positions(token, origin, path, actions) {
+function movementSegments(origin, path, actions) {
   let from = origin;
-  const size = token.parent.grid.size || 100;
-  for (const waypoint of path) {
+  return Array.from(path, waypoint => {
     const to = {...from, ...waypoint};
-    const voluntary = voluntarySegment(waypoint, actions[waypoint.action]);
+    const segment = {from, to, voluntary: voluntarySegment(waypoint, actions[waypoint.action])};
+    from = to;
+    return segment;
+  });
+}
+
+function* positions(token, segments) {
+  const size = token.parent.grid.size || 100;
+  for (const {from, to, voluntary} of segments) {
     const steps = voluntary ? Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / (size / 2))) : 1;
     for (let step = 1; step <= steps; step++) {
       const ratio = step / steps;
       yield {voluntary, point: {...to, x: from.x + (to.x - from.x) * ratio, y: from.y + (to.y - from.y) * ratio,
         elevation: (from.elevation ?? 0) + ((to.elevation ?? 0) - (from.elevation ?? 0)) * ratio}};
     }
-    from = to;
   }
 }
 
@@ -93,26 +99,34 @@ export function movementOpportunities(mover, origin, path, tokens, actions = {})
   const entries = [], exits = [];
   const encounter = encounterFor(mover);
   if (!encounter) return {entries, exits};
-  const steps = [...positions(mover, origin, path, actions)];
-  if (!steps.some(step => step.voluntary)) return {entries, exits};
+  const segments = movementSegments(origin, path, actions);
+  if (!segments.some(segment => segment.voluntary)) return {entries, exits};
   const initial = bounds(mover, origin);
   const extent = {...initial};
-  for (const step of steps) {
-    const box = step.bounds = bounds(mover, step.point);
-    extent.left = Math.min(extent.left, box.left);
-    extent.right = Math.max(extent.right, box.right);
-    extent.top = Math.min(extent.top, box.top);
-    extent.bottom = Math.max(extent.bottom, box.bottom);
+  for (const {from, to} of segments) {
+    const {width, height} = mover.getSize(to);
+    extent.left = Math.min(extent.left, from.x, to.x);
+    extent.right = Math.max(extent.right, Math.max(from.x, to.x) + width);
+    extent.top = Math.min(extent.top, from.y, to.y);
+    extent.bottom = Math.max(extent.bottom, Math.max(from.y, to.y) + height);
   }
   const footprints = new WeakMap();
-  for (const reactor of tokens) {
-    if (encounterFor(reactor) !== encounter || !opponents(mover, reactor)) continue;
-    const reach = freeAttackReach(reactor);
+  const seen = new Set();
+  let steps;
+  // Foundry looks up token.combatant by scanning this same roster.
+  for (const candidate of tokens ?? encounter.combatants) {
+    const reactor = tokens ? candidate : candidate.token;
+    if (reactor?.parent !== mover.parent || !opponents(mover, reactor) || seen.has(reactor.uuid)) continue;
+    seen.add(reactor.uuid);
+    const combatant = tokens ? reactor.combatant : candidate;
+    if (encounterFor(reactor, combatant) !== encounter) continue;
+    const reach = freeAttackReach(reactor, combatant);
     if (!reach) continue;
     const box = bounds(reactor);
     // Allow for diagonal and hex spacing, fractional positions, and snapping.
     const margin = (2 * reach + 1) * (mover.parent.grid.size || 100);
     if (!near(extent, box, margin)) continue;
+    steps ??= Array.from(positions(mover, segments), step => ({...step, bounds: bounds(mover, step.point)}));
     const firstStrike = hasEdge(reactor.actor, "first-strike") || hasEdge(reactor.actor, "improved-first-strike");
     let inside = near(initial, box, margin) && reachDistance(mover, reactor, origin, undefined, footprints) <= reach;
     let entered = false, exited = false;
@@ -186,7 +200,7 @@ function onMove(mover, move, operation, user) {
   }
   if (operation.isUndo || operation.isPaste || !authority(user) || !game.settings.get(MODULE_ID, SETTING)
     || !creature(mover) || !["dragging", "keyboard", "ruler"].includes(move.method) && !operation.betterCombatVoluntary) return;
-  const {entries, exits} = movementOpportunities(mover, move.origin, move.passed.waypoints, mover.parent.tokens, CONFIG.Token.movement.actions);
+  const {entries, exits} = movementOpportunities(mover, move.origin, move.passed.waypoints, undefined, CONFIG.Token.movement.actions);
   if (!entries.length && !exits.length) return;
   if (!movements.has(key)) {
     movements.set(key, {remaining: extractionLimit(mover.actor), seen: new Set(), pending: Promise.resolve()});

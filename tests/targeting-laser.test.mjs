@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {activeLaser, createLaserCollision, installTargetingLaserSync, laserColor, laserIntersection} from "../scripts/targeting-laser.mjs";
+import {activeLaser, createLaserCollision, createTargetingLaser, installTargetingLaserSync, laserColor, laserIntersection} from "../scripts/targeting-laser.mjs";
 
 test("a laser stops at the front of a rectangular or polygonal token", () => {
   const start = {x: 0, y: 4}, end = {x: 10, y: 4};
@@ -25,7 +25,7 @@ test("laser colours use six-digit hex with a visible default", () => {
   assert.equal(laserColor(["#abcdef"]), "#ff3949");
 });
 
-test("stationary laser animation reuses its collision until geometry or vision changes", () => {
+test("a stationary laser reuses its collision until geometry or vision changes", () => {
   const hooks = new Map();
   globalThis.Hooks = {once() {}, on(name, callback) {
     if (!hooks.has(name)) hooks.set(name, []);
@@ -50,6 +50,17 @@ test("stationary laser animation reuses its collision until geometry or vision c
   assert.equal(queries, 4);
 });
 
+test("laser visibility tests stop at the nearest visible wall even when candidates arrive out of order", () => {
+  let checks = 0;
+  const walls = [15, 5, 10].map(x => ({coords: [x, -2, x, 2], edge: {sight: 1}}));
+  globalThis.PIXI = {Rectangle: class {}};
+  globalThis.canvas = {tokens: {placeables: []}, walls: {placeables: walls},
+    visibility: {tokenVision: true, testVisibility(point) { checks++; return point.x > 6; }}};
+  const collide = createLaserCollision({document: {elevation: 0}});
+  assert.equal(collide({x: 0, y: 0}, {x: 20, y: 0}).point.x, 10);
+  assert.equal(checks, 3);
+});
+
 test("laser sights follow the acting weapon, switched-on gear, or equipped armor", () => {
   globalThis.CONFIG = {SWADE: {CONST: {EQUIP_STATE: {CARRIED: 1}}}};
   const actor = {items: []};
@@ -72,4 +83,69 @@ test("laser sights follow the acting weapon, switched-on gear, or equipped armor
   assert.equal(activeLaser(actor, weapon), blue);
   armor.system.equipStatus = 1;
   assert.equal(activeLaser(actor, weapon), null);
+});
+
+test("static beams reuse the painted frame until length, resolution or visor tint changes", t => {
+  const keys = ["document", "window", "canvas", "game", "CONFIG", "PIXI", "requestAnimationFrame", "cancelAnimationFrame"];
+  const previous = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+  t.after(() => Object.assign(globalThis, previous));
+  const matrix = {a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0};
+  const reads = {bounds: 0, project: 0, unproject: 0, transform: 0, paint: 0, sent: 0};
+  let tint;
+  const ctx = {setTransform() {}, clearRect() { reads.paint++; }, createLinearGradient: () => ({addColorStop() {}}), fillRect() {}};
+  let overlays = 0;
+  const board = {after() { overlays++; }, getBoundingClientRect() { reads.bounds++; return {x: 0, y: 0, width: 300, height: 200}; }};
+  const callbacks = new Map();
+  let frameId = 0;
+  Object.assign(globalThis, {
+    document: {createElement: () => ({dataset: {}, style: {set transform(_value) { reads.transform++; }},
+      setAttribute() {}, getContext: () => ctx, remove() {}})},
+    window: {devicePixelRatio: 1},
+    requestAnimationFrame(callback) { callbacks.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame(id) { callbacks.delete(id); },
+    canvas: {stage: {worldTransform: matrix}, tokens: {placeables: []},
+      clientCoordinatesFromCanvas(point) { reads.project++; return {x: point.x * matrix.a + matrix.tx, y: point.y}; },
+      canvasCoordinatesFromClient(point) { reads.unproject++; return {x: (point.x - matrix.tx) / matrix.a, y: point.y}; }},
+    game: {user: {id: "gm"}, modules: new Map([["swade-better-effects", {api: {activeVisorTint: () => tint}}]]),
+      socket: {emit() { reads.sent++; }}},
+    CONFIG: {SWADE: {CONST: {EQUIP_STATE: {CARRIED: 1}}}},
+    PIXI: {Rectangle: class {
+      constructor(x, y, width, height) { Object.assign(this, {x, y, width, height}); }
+      contains(x, y) { return x >= this.x && x <= this.x + this.width && y >= this.y && y <= this.y + this.height; }
+    }}
+  });
+  const gear = {type: "gear", system: {quantity: 1}, getFlag: (_scope, key) => ({
+    gearToggle: {enabled: true, laser: {enabled: true, color: "#ff0000"}}, gearToggleState: {id: "on"}
+  })[key]};
+  const source = {actor: {items: [gear]}, document: {parent: {id: "scene"}}, center: {x: 20, y: 20}};
+  const beams = ["one", "two"].map(id => createTargetingLaser({...source, id}, undefined, board));
+  const pointer = {clientX: 180, clientY: 20};
+  const inactive = createTargetingLaser({...source, id: "inactive", actor: {items: []}}, undefined, board);
+  inactive.point(pointer);
+  assert.equal(overlays, 0);
+  const draw = now => {
+    const active = [...callbacks.values()];
+    callbacks.clear();
+    for (const callback of active) callback(now);
+  };
+  for (const beam of beams) beam.point(pointer);
+  assert.equal(overlays, 2);
+  for (let index = 0; index < 60; index++) draw(40 * index);
+  assert.deepEqual(reads, {bounds: 60, project: 4, unproject: 2, transform: 2, paint: 2, sent: 4});
+  matrix.tx = 10;
+  draw(2400);
+  assert.deepEqual(reads, {bounds: 61, project: 8, unproject: 4, transform: 4, paint: 4, sent: 6});
+  draw(2440);
+  draw(2480);
+  assert.equal(reads.paint, 4);
+  window.devicePixelRatio = 2;
+  draw(2520);
+  assert.equal(reads.paint, 6);
+  tint = "green";
+  draw(2560);
+  assert.equal(reads.paint, 8);
+  assert.equal(reads.transform, 4);
+  for (const beam of beams) beam.destroy();
+  inactive.destroy();
+  assert.equal(callbacks.size, 0);
 });

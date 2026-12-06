@@ -24,9 +24,9 @@ export function weaponSound(item, event, rolledRate) {
   if (action) return sounds?.rof?.[action]?.trim() ?? "";
   const override = sounds?.[event]?.trim();
   if (override) return override;
-  const rules = game.settings.get(MODULE_ID, "weaponSoundRules");
-  const grid = game.modules.get("swade-grid-inventory")?.api;
-  const effects = game.modules.get("swade-better-effects")?.api;
+  const rules = game.settings?.get?.(MODULE_ID, "weaponSoundRules") ?? [];
+  const grid = game.modules?.get("swade-grid-inventory")?.api;
+  const effects = game.modules?.get("swade-better-effects")?.api;
   let flags;
   const matches = expression => expression.split(";").some(group => group.split(",").every(token => {
     const name = token.trim();
@@ -58,30 +58,56 @@ function wildcardFiles(pattern) {
   return entry.request;
 }
 
-export async function playCombatSound(src) {
-  if (!src) return;
-  if (src.includes("*")) {
-    const choices = await wildcardFiles(src);
-    src = choices[Math.floor(Math.random() * choices.length)];
-  }
-  if (src) await foundry.audio.AudioHelper.play({src, channel: "interface"});
+async function soundFile(src) {
+  if (!src?.includes("*")) return src;
+  const choices = await wildcardFiles(src);
+  return choices[Math.floor(Math.random() * choices.length)];
 }
 
-export async function playWeaponSound(item, event, fallback, rolledRate) {
+export async function playCombatSound(src, {broadcast = false} = {}) {
+  if (src?.includes("*")) src = await soundFile(src);
+  if (!src) return false;
+  await foundry.audio.AudioHelper.play({src, channel: "interface"}, broadcast);
+  return true;
+}
+
+export async function playWeaponSound(item, event, fallback, rolledRate, options) {
   if (!event.startsWith("rof.") && !globalThis.game?.settings?.settings?.has(`${MODULE_ID}.weaponSoundRules`)) return;
   try {
-    await playCombatSound(weaponSound(item, event, rolledRate) || (fallback ? weaponSound(item, fallback, rolledRate) : ""));
+    await playCombatSound(weaponSound(item, event, rolledRate) || (fallback ? weaponSound(item, fallback, rolledRate) : ""), options);
   } catch (error) {
     console.warn(`${MODULE_ID} | Weapon sound`, error);
   }
 }
 
-export function playAttackSound(item, action, rate, kind) {
-  if (kind === "melee" && item.system.isRanged) return playWeaponSound(item, "melee", "attack");
+function attackSoundPath(item, action, rate, kind) {
+  if (kind === "melee" && item.system.isRanged)
+    return weaponSound(item, "melee", rate) || weaponSound(item, "attack", rate);
   const resources = item.system.actions?.additional?.[action]?.resourcesUsed ?? 0;
-  return rate > 1 || resources > 1
-    ? playWeaponSound(item, `rof.${action}`, "attack", rate)
-    : playWeaponSound(item, "attack");
+  return (rate > 1 || resources > 1 ? weaponSound(item, `rof.${action}`, rate) : "") || weaponSound(item, "attack", rate);
+}
+
+export function prepareAttackSound(item, action, rate, kind) {
+  const pattern = attackSoundPath(item, action, rate, kind);
+  if (!pattern) return;
+  const file = soundFile(pattern);
+  const prepared = {pattern, file};
+  void file.then(src => {
+    if (!src || game.audio?.locked) return;
+    const sound = prepared.sound = game.audio?.create?.({src, context: game.audio.interface, preload: false});
+    if (sound && !sound.loaded) return sound.load();
+  }).catch(() => {}); // Playback reports errors if this sound is actually used.
+  return prepared;
+}
+
+export async function playAttackSound(item, action, rate, kind, prepared) {
+  try {
+    const path = attackSoundPath(item, action, rate, kind);
+    const src = prepared && prepared.pattern === path ? await prepared.file.catch(() => path) : path;
+    await playCombatSound(src, {broadcast: true});
+  } catch (error) {
+    console.warn(`${MODULE_ID} | Weapon sound`, error);
+  }
 }
 
 export function playPoweredSounds(rules, key) {

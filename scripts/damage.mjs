@@ -21,6 +21,7 @@ const QUERY = `${MODULE_ID}.resolveDamage`;
 const APPLY = `${MODULE_ID}.applyDamage`;
 const open = new Map();
 const applying = new Map();
+const unrecordedResults = new WeakMap();
 const statusIcon = id => `<img src="systems/swade/assets/icons/status/status_${id}.svg" alt="">`;
 
 export function calculateDamage({damage, ap = 0, toughness, armor = 0, heavyArmor = false, heavyWeapon = false,
@@ -37,15 +38,20 @@ export function calculateDamage({damage, ap = 0, toughness, armor = 0, heavyArmo
 export function damageTargets(message) {
   const saved = recordedTargets(message);
   if (saved.length) return saved;
-  if (message.getFlag("swade", "targets")?.length || message.flags?.["swade-tools"]?.usetarget) return [];
+  if (storedTargets(message)?.length || message.flags?.["swade-tools"]?.usetarget) return [];
   const scene = globalThis.canvas;
   return [...game.user.targets ?? [], ...(!game.user.targets?.size ? scene?.tokens?.controlled ?? [] : [])]
     .map(token => token.document ?? token).filter(token => token.actor);
 }
 
+function storedTargets(message) {
+  const damage = message.getFlag(MODULE_ID, "damage")?.targets;
+  return damage?.length ? damage : message.getFlag("swade", "targets");
+}
+
 function recordedTargets(message) {
-  const saved = tokensFor(message);
-  if (saved.length || message.getFlag("swade", "targets")?.length) return saved;
+  const saved = storedTargets(message);
+  if (saved?.length) return tokensFor(message, saved);
   const tools = message.flags?.["swade-tools"];
   if (!tools?.usetarget) return [];
   const sceneId = message.speaker?.scene;
@@ -66,20 +72,26 @@ function permission(message, token, user) {
   const authored = message.author?.id === user.id;
   const canSee = !message.blind && (!message.whisper?.length || message.whisper.includes(user.id) || authored);
   if (!canSee || !authored && !token.actor.testUserPermission(user, "OWNER")) return false;
-  const saved = message.getFlag("swade", "targets") ?? [];
+  const saved = storedTargets(message) ?? [];
   if (saved.length) return saved.some(target => target.uuid === token.uuid);
   return !message.flags?.["swade-tools"]?.usetarget || recordedTargets(message).some(target => target.uuid === token.uuid);
 }
 
 function damageResolved(message, token) {
   return message.getFlag(MODULE_ID, resolvedPath(token)) === token.uuid
-    || message.getFlag(MODULE_ID, "resolved." + token.id) === token.uuid;
+    || message.getFlag(MODULE_ID, "resolved." + token.id) === token.uuid
+    || unrecordedResults.get(message)?.has(token.uuid);
 }
 
 const resolvedPath = token => `resolvedByScene.${token.parent.id}.${token.id}`;
 
-function markResolved(message, token) {
-  return message.setFlag(MODULE_ID, resolvedPath(token), token.uuid);
+async function markResolved(message, token) {
+  try {
+    if (await message.setFlag(MODULE_ID, resolvedPath(token), token.uuid)) return;
+  } catch (error) { console.error(MODULE_ID + " | Recording damage resolution", error); }
+  if (!unrecordedResults.has(message)) unrecordedResults.set(message, new Set());
+  unrecordedResults.get(message).add(token.uuid);
+  ui.notifications.warn(`Damage was applied to ${token.name}, but Foundry could not record the result on the chat card.`);
 }
 
 function previewDamage(message, token, {damage, ap, heavyWeapon, soaked}) {
@@ -101,11 +113,38 @@ async function applyDamageRequest({messageId, tokenUuid, values}, {user}) {
     || !Number.isSafeInteger(values?.soaked) || values.soaked < 0 || typeof values.heavyWeapon !== "boolean") {
     throw new Error("This damage cannot be resolved.");
   }
+  return commitDamage(message, token, values);
+}
+
+export async function applyAutoDamageRoll(message, token) {
+  if (!game.user.isGM || !token?.actor?.isOwner || !isDamage(message)) return false;
+  const roll = message.significantRoll;
+  let applied;
+  try {
+    return await commitDamage(message, token, {damage: roll.total, ap: roll.ap, heavyWeapon: roll.isHeavyWeapon, soaked: 0},
+      result => { applied = result; });
+  } catch (error) {
+    if (!applied) throw error;
+    report(error);
+    return applied;
+  }
+}
+
+async function commitDamage(message, token, values, onApplied) {
   const actor = token.actor;
   const key = actor.uuid;
   const task = (applying.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    if (damageResolved(message, token)) return false;
+    if (!onApplied && damageResolved(message, token)) return false;
     await waitForHitArmor(message);
+    if (onApplied) {
+      const vehicle = actor.type === "vehicle" && game.modules.get("swade-better-vehicles")?.api?.takeDamage;
+      if (vehicle) {
+        const result = await vehicle(actor, {total: values.damage, ap: values.ap, heavyWeapon: values.heavyWeapon, message, betterCombat: true}, token);
+        return result && {wounds: result.wounds ?? 0, shaken: false};
+      }
+      const effects = game.modules.get("swade-better-effects")?.api;
+      if (actor.type !== "vehicle" && effects?.applyAutomaticDamage) return effects.applyAutomaticDamage(message, token, {onApplied});
+    }
     const result = previewDamage(message, token, values);
     if (!result) return false;
     const {ap, damage, heavyWeapon, soaked} = values;
@@ -116,16 +155,26 @@ async function applyDamageRequest({messageId, tokenUuid, values}, {user}) {
       doubleShaken: result.doubleShaken, isHeavyWeapon: heavyWeapon};
     if (!canApplyDamage(actor, context, remaining, status)) return false;
     const wasShaken = actor.statuses.has("shaken");
-    if (remaining) await applyWounds(actor, token, remaining, {gritty: !result.doubleShaken,
-      location: message.flags?.["swade-better-called-shots"]?.shot?.id, source: message.speaker});
-    if (actor.type !== "vehicle" && (fullySoaked || result.shaken)) await actor.toggleActiveEffect("shaken", {active: !fullySoaked});
-    const applied = {wounds: remaining, shaken: !wasShaken && actor.statuses.has("shaken")};
-    await markResolved(message, token);
+    const injuries = remaining ? await applyWounds(actor, token, remaining, {gritty: !result.doubleShaken,
+      location: message.flags?.["swade-better-called-shots"]?.shot?.id, source: message.speaker, message, automatic: !!onApplied}) : {};
+    const shaken = result.shaken && !fullySoaked;
+    if (actor.type !== "vehicle" && (fullySoaked || result.shaken) && actor.statuses.has("shaken") !== shaken) {
+      try {
+        await actor.toggleActiveEffect("shaken", {active: shaken});
+        if (actor.statuses.has("shaken") !== shaken) throw new Error(`Foundry could not update Shaken for ${token.name ?? actor.name}.`);
+      } catch (error) {
+        if (!remaining) throw error;
+        report(error);
+      }
+    }
+    const applied = {wounds: remaining, shaken: !wasShaken && actor.statuses.has("shaken"), ...injuries};
+    if (onApplied) onApplied({...applied, damage});
+    else await markResolved(message, token);
     await spendArmorForDamage(message, token, applied);
     Hooks.callAll("swadeTakeDamage", actor, context);
     await stunAfterDamage(message, token, applied);
     await poweredAfterDamage(message, token, applied);
-    return true;
+    return onApplied ? {...applied, damage} : true;
   });
   applying.set(key, task);
   try { return await task; }

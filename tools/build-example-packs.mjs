@@ -139,7 +139,14 @@ const macros = [...equipmentMacros, {_id: STUN_CHARGE_ID, name: "Stun Charge", i
   ownership: {default: 1}, flags: {}, folder: null, sort: 0}];
 
 const selectedPacks = process.argv.slice(3);
-for (const [name, entries] of Object.entries({attachments, weapons, macros, actions: [aimAction, suppressionAction], "action-macros": [aimMacro, suppressionMacro]})) {
+const edges = [
+  ["Oversize Weapon Adept", "oversize-weapon-adept", {type: "rank", selector: "", value: 1}, "Reduces the one-handed Oversized Weapon penalty from −4 to −2."],
+  ["Oversize Weapon Master", "oversize-weapon-master", {type: "rank", selector: "", value: 2}, "Removes the one-handed Oversized Weapon penalty."],
+  ["Close-Quarters Combat", "close-quarters-combat", {type: "skill", selector: "shooting", label: "Shooting", value: 8},
+    "You can fire long arms at adjacent targets. You do not become Vulnerable when firing at a non-adjacent target while engaged in melee. When you use a ranged weapon as an improvised melee weapon, ignore improvised-weapon penalties."]
+].map(([name, swid, requirement, text]) => item(name, "edge", "icons/svg/sword.svg", {swid, category: "Combat",
+  description: `<p>${text}</p>`, requirements: [{...requirement, combinator: "and"}]}));
+for (const [name, entries] of Object.entries({attachments, weapons, macros, edges, actions: [aimAction, suppressionAction], "action-macros": [aimMacro, suppressionMacro]})) {
   if (selectedPacks.length && !selectedPacks.includes(name)) continue;
   const prefix = name.endsWith("macros") ? "!macros!" : "!items!";
   const path = fileURLToPath(new URL(`../packs/${name}/`, import.meta.url));

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {AMMUNITION_TYPE, ammoChoices, ammoState, ammoVariant, commitAttack, damageOptions, loadedAmmoInfo, loadedAmmoRange, reloadAmmo, supplyProfile, unloadAmmo, weaponRangeInput} from "../scripts/equipment.mjs";
+import {AMMUNITION_TYPE, ammoChoices, ammoState, ammoVariant, canUnloadMagazine, commitAttack, compatibleSupplies, damageOptions, loadedAmmoInfo,
+  loadedAmmoRange, loadMagazineShots, magazineShot, magazineShotPlan, reloadAmmo, supplyProfile, unloadAmmo, unloadMagazineShots,
+  weaponRangeInput} from "../scripts/equipment.mjs";
 import {installAttacks, replaceAmmoRangeModifier} from "../scripts/attacks.mjs";
+import {applyShotToMagazine, formatMagazineNames, magazineNames} from "../scripts/magazine-profile.mjs";
 
 const equipmentPath = "flags.swade-better-combat.equipment.ammo";
+const shotPath = "flags.swade-better-combat.magazineShot";
 
 function inventory({shots = 8, currentShots = 0, ammo, reloadType} = {}) {
   globalThis.foundry = {utils: {getProperty: (object, key) => key.split(".").reduce((part, name) => part?.[name], object),
@@ -25,6 +29,7 @@ function inventory({shots = 8, currentShots = 0, ammo, reloadType} = {}) {
       if ("system.charges.charges" in update) item.system.charges.charges = structuredClone(update["system.charges.charges"]);
       if ("system.currentShots" in update) item.system.currentShots = update["system.currentShots"];
       if (equipmentPath in update) ammo = structuredClone(update[equipmentPath]);
+      if (shotPath in update) item._source.flags["swade-better-combat"].magazineShot = structuredClone(update[shotPath]);
     }
     return updates.map(update => actor.items.get(update._id));
   };
@@ -33,21 +38,122 @@ function inventory({shots = 8, currentShots = 0, ammo, reloadType} = {}) {
   actor.createEmbeddedDocuments = async (_type, docs) => docs.map(doc =>
     stock(`returned-${++returned}`, doc.system.quantity, {name: doc.name,
       damage: doc.flags["swade-better-combat"].supply.damage, charges: doc.system.charges?.charges[0].value, capacity: doc.system.charges?.charges[0].max,
-      standalone: doc.type === AMMUNITION_TYPE, destroyWhenEmpty: doc.system.destroyWhenEmpty}));
-  function stock(id, quantity, {name = "Standard", damage = "+1", charges, capacity = 8, standalone, destroyWhenEmpty, range, attackNote, damageNote} = {}) {
+      standalone: doc.type === AMMUNITION_TYPE, destroyWhenEmpty: doc.system.destroyWhenEmpty,
+      supplyFlags: doc.flags["swade-better-combat"]}));
+  function stock(id, quantity, {name = "Standard", damage = "+1", charges, capacity = 8, standalone, destroyWhenEmpty,
+    range, attackNote, damageNote, supplyFlags, code = "shared", forMagazines, ap} = {}) {
     const type = standalone ? AMMUNITION_TYPE : charges === undefined ? "gear" : "consumable";
-    const system = {quantity, destroyWhenEmpty, ...(charges === undefined ? {} : {subtype: "magazine", charges: {
+    const system = {quantity, destroyWhenEmpty, subtype: charges === undefined ? "loose" : "magazine",
+      ...(charges === undefined ? {} : {charges: {
       hasCharges: true, charges: [{value: charges, max: capacity}]
     }})};
-    const supply = {kind: "ammo", code: "shared", damage, range, attackNote, damageNote};
-    const item = {id, name, type, system, getFlag: () => supply,
-      _source: {system, flags: {"swade-better-combat": {supply}}},
-      toObject: () => structuredClone({name, type, system, flags: {"swade-better-combat": {supply}}})};
+    const flags = {"swade-better-combat": supplyFlags ?? {supply: {kind: "ammo", code, damage, range, attackNote, damageNote, forMagazines, ap}}};
+    const item = {id, name, type, system, isOwner: true, actor, getFlag: (namespace, key) => flags[namespace]?.[key],
+      _source: {system, flags}, toObject: () => structuredClone({name, type, system, flags})};
     actor.items.set(id, item);
     return item;
   }
   return {weapon, actor, stock};
 }
+
+test("Shot compatibility is exact and the entire stack must fit", () => {
+  const {stock} = inventory();
+  const magazine = stock("a", 1, {name: "Rifle Magazine", charges: 0, standalone: true});
+  const lowerCase = stock("b", 2, {standalone: true, forMagazines: ["rifle magazine"]});
+  const unconfigured = stock("c", 2, {standalone: true});
+  const oversized = stock("d", 9, {standalone: true, forMagazines: ["*"]});
+  assert.match(magazineShotPlan(magazine, lowerCase).error, /not compatible/);
+  assert.match(magazineShotPlan(magazine, unconfigured).error, /not compatible/);
+  assert.match(magazineShotPlan(magazine, oversized).error, /room for 8/);
+  assert.deepEqual(magazineNames(formatMagazineNames(["Rifle Magazine, 8 rounds", "M4 Magazine (30)"])),
+    ["Rifle Magazine, 8 rounds", "M4 Magazine (30)"]);
+});
+
+test("reserve compatibility determines the loaded feed at most once per scan", () => {
+  const {stock, weapon} = inventory();
+  const rounds = Array.from({length: 50}, (_, index) =>
+    stock(String(index), 1, {standalone: true, forMagazines: ["*"]}));
+  const magazine = stock("magazine", 1, {charges: 8, standalone: true});
+  let stateReads = 0, loadedMagazine = true;
+  weapon.getFlag = (_scope, key) => key === "equipment" ? {
+    get ammo() {
+      stateReads++;
+      return {batches: loadedMagazine ? [{rounds: 8, magazine: true}] : []};
+    }
+  } : undefined;
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), [magazine]);
+  assert.equal(stateReads, 1);
+  loadedMagazine = false;
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), [...rounds, magazine]);
+  assert.equal(stateReads, 2);
+});
+
+test("an explicit zero or false overrides the magazine while unconfigured damage bands inherit", () => {
+  const profile = {ap: 2, heavy: true, damageOverride: "2d6", damage: "+1"};
+  const shot = {name: "Rubber", variant: "rubber", overrides: {ap: 0, heavy: false, damageOverride: {short: "1d6"}}};
+  const loaded = applyShotToMagazine(profile, shot);
+  assert.deepEqual(loaded.damageOverride, {short: "1d6", medium: "2d6", long: "2d6", extreme: "2d6"});
+  assert.deepEqual([loaded.ap, loaded.heavy, loaded.damage], [0, false, "+1"]);
+});
+
+test("a Shot overrides only its configured fields and survives firing, ejection and unloading", async () => {
+  const {actor, stock, weapon} = inventory({reloadType: "magazine"});
+  const magazine = stock("mag", 1, {name: "Rifle Magazine", charges: 0, standalone: true,
+    damage: "+1", ap: 2, range: "10/20/40", attackNote: "Magazine note"});
+  const tracer = stock("tracer", 4, {name: "Tracer", damage: "+3", standalone: true, forMagazines: ["Rifle Magazine"]});
+  assert.equal(await reloadAmmo(weapon, tracer.id), false);
+  assert.equal(await loadMagazineShots(magazine, tracer, magazineShotPlan(magazine, tracer)), true);
+  assert.equal(actor.items.has(tracer.id), false);
+  assert.equal(magazineShot(magazine).name, "Tracer");
+  assert.equal(loadedAmmoInfo(weapon).shotName, undefined);
+  assert.equal(await reloadAmmo(weapon, magazine.id), true);
+  assert.equal(canUnloadMagazine(magazine), false);
+  const {profile} = ammoState(weapon);
+  assert.equal(profile.name, "Rifle Magazine");
+  assert.deepEqual([profile.shotName, profile.damage, profile.ap, profile.range, profile.attackNote],
+    ["Tracer", "+3", 2, "10/20/40", "Magazine note"]);
+  assert.equal(loadedAmmoInfo(weapon).shotName, "Tracer");
+  await commitAttack(weapon, {rounds: 1, ammoVariant: ammoVariant(profile)}, {});
+  assert.equal(await unloadAmmo(weapon), true);
+  const ejected = actor.items.get("returned-1");
+  assert.equal(ejected.system.charges.charges[0].value, 3);
+  assert.equal(await unloadMagazineShots(ejected), true);
+  assert.equal(magazineShot(ejected), null);
+  assert.equal(ejected.system.charges.charges[0].value, 0);
+  assert.equal(actor.items.get("returned-2").name, "Tracer");
+  assert.equal(actor.items.get("returned-2").system.quantity, 3);
+});
+
+test("swapping returns old standard rounds, splits magazine stacks and rejects a stale plan", async () => {
+  const {actor, stock} = inventory();
+  const magazine = stock("mag", 2, {name: "Rifle Magazine", charges: 4, standalone: true});
+  const rubber = stock("rubber", 5, {name: "Rubber", standalone: true, forMagazines: ["*"], ap: 0});
+  const plan = magazineShotPlan(magazine, rubber);
+  assert.equal(plan.swap, true);
+  rubber.system.quantity = 3;
+  assert.equal(await loadMagazineShots(magazine, rubber, plan), false);
+  assert.equal(await loadMagazineShots(magazine, rubber, magazineShotPlan(magazine, rubber)), true);
+  assert.equal(magazine.system.quantity, 1);
+  assert.equal(magazine.system.charges.charges[0].value, 4);
+  assert.equal(magazineShot(magazine), null);
+  assert.equal(actor.items.get("returned-1").name, "Rifle Magazine · Standard rounds");
+  assert.equal(actor.items.get("returned-1").system.quantity, 4);
+  const swapped = actor.items.get("returned-2");
+  assert.equal(swapped.system.charges.charges[0].value, 3);
+  assert.equal(magazineShot(swapped).name, "Rubber");
+  assert.equal(magazineShot(swapped).overrides.ap, 0);
+});
+
+test("two queued unloads cannot drain two copies from the same selected magazine stack", async () => {
+  const {actor, stock} = inventory();
+  const magazine = stock("stack", 2, {name: "Rifle Magazine", charges: 4, standalone: true});
+  const results = await Promise.all([unloadMagazineShots(magazine), unloadMagazineShots(magazine)]);
+  assert.deepEqual(results, [true, false]);
+  assert.equal(magazine.system.quantity, 1);
+  assert.equal(magazine.system.charges.charges[0].value, 4);
+  assert.equal(actor.items.get("returned-1").system.quantity, 4);
+  assert.equal(actor.items.get("returned-2").system.charges.charges[0].value, 0);
+});
 
 test("same-variant stacks fill together, while a same-code variant switches and keeps source provenance", async () => {
   const {weapon, stock} = inventory();
@@ -157,14 +263,14 @@ test("replacement failures leave the weapon and both stacks untouched", async ()
 });
 
 test("a stale dialog cannot eject or replace a different magazine with the same rounds", async () => {
-  const {weapon, actor, stock} = inventory();
+  const {weapon, actor, stock} = inventory({shots: 12});
   const standard = stock("standard", 1, {charges: 3});
   const extended = stock("extended", 1, {charges: 3, capacity: 12});
   const alternative = stock("alternative", 1, {name: "Tracer", charges: 3});
   await reloadAmmo(weapon, standard.id);
   const state = ammoState(weapon);
   const loaded = {rounds: state.rounds, variant: ammoVariant(state.profile), magazine: true, sourceId: standard.id, capacity: 8};
-  await reloadAmmo(weapon, extended.id);
+  assert.equal(await reloadAmmo(weapon, extended.id), true);
   assert.equal(await reloadAmmo(weapon, alternative.id, 3, {loaded, exact: true}), false);
   assert.equal(await unloadAmmo(weapon, {loaded}), false);
   assert.equal(weapon.system.currentShots, 3);
@@ -180,6 +286,27 @@ test("loading a named magazine does not prepare the profiles of unrelated reserv
   selected.effects = new Set([{}]);
   assert.equal(await reloadAmmo(weapon, selected.id), true);
   assert.equal(inspected, 1);
+});
+
+test("loading loose ammunition prepares only reserve profiles that can match the selected stack", async () => {
+  const previous = globalThis.game;
+  const {weapon, stock} = inventory();
+  const selected = stock("selected", 1);
+  const reserve = stock("same-name", 2);
+  for (const source of [selected, reserve]) source.effects = new Set([{}]);
+  for (let index = 0; index < 100; index++) stock(`other-${index}`, 20, {name: `Other ammo ${index}`}).effects = new Set([{}]);
+  let inspected = 0;
+  globalThis.game = {modules: new Map([["swade-better-effects", {api: {snapshotItemApplications: () => { inspected++; return []; }}}]])};
+  try {
+    ammoChoices(weapon);
+    assert.equal(inspected, 102);
+    inspected = 0;
+    assert.equal(await reloadAmmo(weapon, selected.id), true);
+    assert.equal(weapon.system.currentShots, 3);
+    assert.equal(inspected, 2);
+  } finally {
+    globalThis.game = previous;
+  }
 });
 
 test("untyped legacy counters stay loaded until explicitly discarded", async () => {
@@ -237,13 +364,52 @@ test("a compatible magazine over the weapon's limit can be listed but cannot be 
   assert.equal(extended.system.charges.charges[0].value, 60);
   assert.equal(weapon.system.currentShots, 0);
   extended.system.charges.charges[0].value = 29;
+  assert.equal(await reloadAmmo(weapon, extended.id, 29, {exact: true}), false);
+  assert.equal(ammoChoices(weapon, {includeBlocked: true}).find(choice => choice.key === extended.id).exceedsLimit, true);
+  weapon.system.shots = 60;
   assert.equal(await reloadAmmo(weapon, extended.id, 29, {exact: true}), true);
-  assert.equal(loadedAmmoInfo(weapon).capacity, 30);
+  assert.equal(loadedAmmoInfo(weapon).capacity, 60);
   await commitAttack(weapon, {rounds: 1, ammoVariant: ammoVariant(ammoState(weapon).profile)}, {});
   assert.equal(await unloadAmmo(weapon), true);
   assert.deepEqual(standard.system.charges.charges[0], {value: 3, max: 30});
   assert.deepEqual(actor.items.get("returned-1").system.charges.charges[0], {value: 28, max: 60});
-  assert.equal(loadedAmmoInfo(weapon).capacity, 30);
+  assert.equal(loadedAmmoInfo(weapon).capacity, 60);
+});
+
+test("dropping ammunition loads only the dropped stack and replaces an existing load after confirmation", async () => {
+  const {weapon, actor, stock} = inventory();
+  const first = stock("first", 2);
+  const reserve = stock("reserve", 8);
+  const tracer = stock("tracer", 1, {name: "Tracer", charges: 5});
+  actor.uuid = "Actor.drop";
+  for (const source of [first, reserve, tracer]) source.actor = actor;
+  const previousUi = globalThis.ui;
+  let confirmed = false, title;
+  globalThis.foundry.applications = {api: {ApplicationV2: class {}, HandlebarsApplicationMixin: Base => Base,
+    DialogV2: {confirm: async config => {
+      title = config.window.title;
+      return confirmed;
+    }}}};
+  globalThis.foundry.utils.escapeHTML = value => value;
+  globalThis.ui = {notifications: {warn: assert.fail}};
+  try {
+    const {isAmmunitionDrop, promptAmmunitionDrop} = await import("../scripts/ammunition-manager.mjs");
+    assert.equal(isAmmunitionDrop(weapon, first), true);
+    await promptAmmunitionDrop(weapon, first);
+    assert.equal(title, "Load ammunition");
+    assert.equal(actor.writes, 0);
+    confirmed = true;
+    await promptAmmunitionDrop(weapon, first);
+    assert.equal(weapon.system.currentShots, 2);
+    assert.equal(reserve.system.quantity, 8);
+    await promptAmmunitionDrop(weapon, tracer);
+    assert.equal(title, "Replace ammunition");
+    assert.equal(loadedAmmoInfo(weapon).name, "Tracer");
+    assert.equal(weapon.system.currentShots, 5);
+    assert.equal(reserve.system.quantity, 10);
+  } finally {
+    globalThis.ui = previousUi;
+  }
 });
 
 test("legacy magazine unload fills all available matching charges before creating a partial magazine", async () => {

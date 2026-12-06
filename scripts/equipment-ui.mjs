@@ -1,7 +1,7 @@
 import {MODULE_ID, report} from "./shared.mjs";
 import {canManageAmmo, openAmmunitionManager} from "./ammunition-manager.mjs";
-import {openAttachments} from "./attachment-manager.mjs";
-import {attachmentModifiers} from "./attachments.mjs";
+import {bindAttachmentPreload, hasAttachmentSlots, isNaturalAttachmentWeapon, openAttachments} from "./attachment-manager.mjs";
+import {attachmentModifiers, mountParent} from "./attachments.mjs";
 import {openChargeManager} from "./charge-manager.mjs";
 import {editWeaponSounds} from "./weapon-sfx.mjs";
 import {openAmmunitionSettings, openPowerSettings} from "./ammunition-settings.mjs";
@@ -118,6 +118,7 @@ export function renderEquipment(app, root) {
     control.disabled = !editable;
     control.addEventListener("click", () => activate(item, control, work));
     panel.append(control);
+    return control;
   }
   function hint(value) {
     const status = document.createElement("p");
@@ -149,6 +150,17 @@ export function renderEquipment(app, root) {
         return item.update(update);
       }));
       label.append(control, text);
+      panel.append(label);
+    }
+    if (item.type === "weapon") {
+      const label = document.createElement("label");
+      label.className = "better-combat-toggle";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = !!item.getFlag(MODULE_ID, "requiresTwoHands");
+      input.disabled = !editable;
+      input.addEventListener("change", () => activate(item, input, () => item.setFlag(MODULE_ID, "requiresTwoHands", input.checked)));
+      label.append(input, "Two Handed");
       panel.append(label);
     }
     toggle("powered", "Use charges");
@@ -187,13 +199,21 @@ export function renderEquipment(app, root) {
         }
         const ammo = ammoState(item);
         const current = root.querySelector('[name="system.currentShots"]');
-        if (current) { current.readOnly = true; current.value = ammo.rounds; }
+        const capacity = root.querySelector('[name="system.shots"]');
+        if (current && capacity) {
+          capacity.id = current.id;
+          current.parentElement.querySelector(".flex-separator")?.remove();
+          current.remove();
+        }
+        root.querySelector(".loaded-ammo")?.remove();
         hint(`${ammo.rounds} / ${whole(item.system.shots)} · ${ammo.profile?.name ?? (ammo.rounds ? "Untyped rounds" : "Empty magazine")}`);
         button("Ammunition settings", () => openAmmunitionSettings(item));
         if (canManageAmmo(item)) button("Manage ammunition", () => openReload(item));
       }
     }
-    button("Attachments", () => openAttachments(item));
+    if (hasAttachmentSlots(item)) bindAttachmentPreload(button("Attachments", () => openAttachments(item)), item);
+    else if (editable && game.user.isGM && !isNaturalAttachmentWeapon(item) && !mountParent(item))
+      button("Configure attachment slots", () => openAttachments(item));
     if (item.type === "weapon") button("SFX", () => editWeaponSounds(item));
     renderOverrides(item, root, trackAmmo);
   }

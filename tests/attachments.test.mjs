@@ -20,6 +20,43 @@ function inventory() {
   return {actor, create};
 }
 
+test("dropping a compatible attachment requires confirmation and uses an open matching slot", async () => {
+  const previousFoundry = globalThis.foundry, previousGame = globalThis.game;
+  let confirmed = false, updates = [];
+  globalThis.foundry = {
+    applications: {api: {ApplicationV2: class {}, HandlebarsApplicationMixin: Base => Base,
+      DialogV2: {confirm: async () => confirmed}}},
+    utils: {escapeHTML: value => value, getProperty: () => undefined, deepClone: structuredClone}
+  };
+  globalThis.game = {modules: new Map()};
+  try {
+    const {canDropAttachment, promptInstallAttachment} = await import("../scripts/attachment-manager.mjs");
+    const {actor, create} = inventory();
+    actor.uuid = "Actor.demo";
+    actor.updateEmbeddedDocuments = async (_type, changes) => {
+      updates = changes;
+      return changes.map(change => actor.items.get(change._id));
+    };
+    const armor = create("armor", "armor", {}, {attachmentSlots: {lining: 1}});
+    const lining = create("lining", ATTACHMENT_TYPE, {quantity: 1}, {attachment: {slot: "lining"}});
+    const scope = create("scope", ATTACHMENT_TYPE, {quantity: 1}, {attachment: {slot: "scope"}});
+    assert.equal(canDropAttachment(armor, lining), true);
+    assert.equal(canDropAttachment(armor, scope), false);
+    await promptInstallAttachment(armor, lining);
+    assert.deepEqual(updates, []);
+    confirmed = true;
+    await promptInstallAttachment(armor, lining);
+    assert.deepEqual(updates, [{_id: lining.id, "flags.swade-better-combat.mountedTo": armor.id,
+      "flags.swade-better-combat.mountSlot": 0}]);
+    lining.flags.mountedTo = armor.id;
+    const spare = create("spare", ATTACHMENT_TYPE, {quantity: 1}, {attachment: {slot: "lining"}});
+    assert.equal(canDropAttachment(armor, spare), false);
+  } finally {
+    globalThis.foundry = previousFoundry;
+    globalThis.game = previousGame;
+  }
+});
+
 test("actor preparation indexes mounted items once and reads current data on the next preparation", () => {
   const {actor, create} = inventory();
   Object.defineProperty(actor.items, "size", {get() { return this.length; }});
@@ -97,7 +134,9 @@ test("attachments respect typed slot capacity and overlay native fields, actions
   const scope = create("scope", ATTACHMENT_TYPE, {}, {attachment: {slot: "scope", stats: {shots: 10, twoHanded: true},
     actions: [{name: "Sighted shot"}], templates: {cone: true, stream: false}, penalties: {medium: 1}}});
   const second = create("second", ATTACHMENT_TYPE, {}, {attachment: {slot: "scope"}});
-  assert.equal(attachmentSlots(rifle).scope, 1);
+  assert.deepEqual(attachmentSlots(rifle), {});
+  assert.equal(canMount(rifle, scope), false);
+  rifle.flags.attachmentSlots = [{slot: "scope", limit: 1}];
   assert.equal(canMount(rifle, scope), true);
   scope.flags.mountedTo = rifle.id;
   assert.equal(canMount(rifle, second), false);
@@ -116,7 +155,7 @@ test("attachments respect typed slot capacity and overlay native fields, actions
 test("mounted weapons follow the host’s grip and cannot become attachment hosts", () => {
   globalThis.CONFIG = {SWADE: {CONST: {EQUIP_STATE: {CARRIED: 1, MAIN_HAND: 4, TWO_HANDS: 5}}}};
   const {create} = inventory();
-  const host = create("host", "weapon", {equipStatus: 5, actions: {additional: {}}, templates: {}});
+  const host = create("host", "weapon", {equipStatus: 5, actions: {additional: {}}, templates: {}}, {attachmentSlots: {weapon: 1}});
   const mounted = create("mounted", "weapon", {equipStatus: 1, actions: {additional: {}}, templates: {}});
   const scope = create("scope", ATTACHMENT_TYPE, {});
   assert.equal(canMount(host, mounted), true);
@@ -132,8 +171,8 @@ test("mounted weapons follow the host’s grip and cannot become attachment host
 
 test("armor and shields accept attachments and gain their Better Effects flags while mounted", () => {
   const {create} = inventory();
-  const armor = create("armor", "armor", {armor: 2, actions: {additional: {}}});
-  const shield = create("shield", "shield", {cover: -1, actions: {additional: {}}});
+  const armor = create("armor", "armor", {armor: 2, actions: {additional: {}}}, {attachmentSlots: {lining: 1}});
+  const shield = create("shield", "shield", {cover: -1, actions: {additional: {}}}, {attachmentSlots: {rim: 1}});
   const lining = create("lining", ATTACHMENT_TYPE, {}, {attachment: {slot: "lining", flags: ["insulated"], stats: {armor: 3}}});
   const rim = create("rim", ATTACHMENT_TYPE, {}, {attachment: {slot: "rim", flags: ["reinforced"], stats: {cover: -2}}});
   assert.equal(canMount(armor, lining), true);
@@ -317,15 +356,19 @@ test("armor spends on its configured event only, retaining the protection for a 
   globalThis.foundry = {utils: {fromUuidSync: () => token}};
   installArmorCharges();
   const attack = {id: "attack", kind: "melee", targets: [{uuid: token.uuid, tn: 6}]};
-  const applied = async total => {
-    hooks.get("createChatMessage")({getFlag: (_scope, key) => key === "attack" ? attack : undefined,
-      significantRoll: {total, terms: []}});
-    await waitForHitArmor(message);
-  };
-  await applied(5);
+  const attackCard = {flags: {"swade-better-combat": {attack}}, getFlag: (_scope, key) => key === "attack" ? attack : undefined,
+    significantRoll: {total: 5, terms: []}};
+  hooks.get("createChatMessage")(attackCard);
+  assert.ok(waitForHitArmor(attackCard));
+  assert.equal(waitForHitArmor(attackCard), waitForHitArmor(message));
+  await waitForHitArmor(message);
   assert.equal(hit.flags.equipment.pack.charge, 1);
-  await applied(6);
-  await applied(9);
+  attackCard.significantRoll.total = 6;
+  hooks.get("updateChatMessage")(attackCard, {rolls: []});
+  await waitForHitArmor(message);
+  attackCard.significantRoll.total = 9;
+  hooks.get("updateChatMessage")(attackCard, {rolls: []});
+  await waitForHitArmor(message);
   assert.deepEqual([hit, damage, carried, helmet].map(item => item.flags.equipment.pack.charge), [0, 2, 1, 1]);
   actor.system.stats.toughness = {value: 6, armor: 0};
   assert.deepEqual(armorDefenseFor(message, token), {id: "attack", toughness: 9, armor: 3, heavyArmor: true, location: "torso"});
@@ -334,6 +377,23 @@ test("armor spends on its configured event only, retaining the protection for a 
   await spendArmorForDamage(message, token, {wounds: 0, shaken: true});
   await spendArmorForDamage(message, token, {wounds: 1});
   assert.equal(damage.flags.equipment.pack.charge, 1);
+});
+
+test("ordinary targets skip reactive armor and conditional roll lookups", async () => {
+  const hooks = new Map();
+  const actor = {isOwner: true, items: {documentsByType: {armor: [], shield: []}}};
+  const token = {uuid: "Scene.scene.Token.ordinary", actor};
+  const attack = {id: "ordinary-attack", kind: "ranged", targets: [{uuid: token.uuid, tn: 4}]};
+  globalThis.Hooks = {on: (name, hook) => hooks.set(name, hook)};
+  globalThis.game = {user: {id: "gm"}, users: {activeGM: {id: "gm"}}, modules: new Map([["swade-better-effects", {
+    api: {getRollContext: () => assert.fail("An ordinary target needs no reactive armor context")}
+  }]])};
+  globalThis.foundry = {utils: {fromUuidSync: () => token}};
+  installArmorCharges();
+  hooks.get("createChatMessage")({getFlag: (_scope, key) => key === "attack" ? attack : undefined,
+    significantRoll: {total: 8, terms: []}});
+  await waitForHitArmor({getFlag: (_scope, key) => key === "damage" ? {attackId: attack.id} : undefined});
+  assert.deepEqual(await spendArmorCharges(actor, "damage-taken", "ordinary-damage"), []);
 });
 
 test("armor only runs charged effects for accepted updates and saves defense once a charge is spent", async () => {

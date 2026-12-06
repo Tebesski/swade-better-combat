@@ -103,13 +103,32 @@ async function markDefeated(actor, fatal = false) {
   await markCombatants(actor, true);
 }
 
-async function applyIncapacitated(actor) {
+async function applyIncapacitated(actor, {automatic, sfx, damageApplicationId} = {}) {
   await stunEffect(actor)?.delete();
-  const effect = status(actor, INCAPACITATED);
+  let effect = status(actor, INCAPACITATED);
+  const defeat = defeatedId();
+  const Effect = CONFIG.ActiveEffect.documentClass;
+  if (automatic && !effect && !status(actor, defeat) && Effect.fromStatusEffect) {
+    const keys = [INCAPACITATED, defeat, ...(!actor.statuses.has("shaken") ? ["shaken"] : []),
+      ...(!actor.isWildcard && !actor.statuses.has("prone") ? ["prone"] : [])];
+    // One embedded write also keeps synthetic token preparation and redraws together.
+    const effects = await Promise.all(keys.map(async key => {
+      const data = (await Effect.fromStatusEffect(key, {parent: actor})).toObject();
+      if (key === INCAPACITATED || key === defeat) data.flags.core = {...data.flags.core, overlay: true};
+      if (key === defeat) data.flags[MODULE_ID] = {incapacityDefeat: true, fatal: false};
+      if (key === "prone" && damageApplicationId) {
+        foundry.utils.setProperty(data, flag("damageApplicationId"), damageApplicationId);
+      }
+      return data;
+    }));
+    await actor.createEmbeddedDocuments("ActiveEffect", effects, {keepId: true, betterCombatSfx: sfx});
+    effect = status(actor, INCAPACITATED);
+  }
   if (!effect) await actor.toggleActiveEffect(INCAPACITATED, {active: true, overlay: true});
   else if (effect.disabled || !effect.getFlag("core", "overlay")) {
     await effect.update({disabled: false, "flags.core.overlay": true});
   }
+  if (!status(actor, INCAPACITATED)?.active) throw new Error(`Foundry could not apply Incapacitated to ${actor.name}.`);
   await markDefeated(actor);
 }
 
@@ -125,8 +144,12 @@ async function dropHeldItems(actor) {
   return (await actor.updateEmbeddedDocuments("Item", updates)).map(item => item.name);
 }
 
-async function fallProne(actor) {
-  if (!actor.statuses.has("prone")) await actor.toggleActiveEffect("prone", {active: true});
+async function fallProne(actor, damageApplicationId) {
+  if (!actor.statuses.has("prone")) {
+    const prone = damageApplicationId ? foundry.utils.deepClone(definition("prone")) : "prone";
+    if (damageApplicationId) foundry.utils.setProperty(prone, flag("damageApplicationId"), damageApplicationId);
+    await actor.toggleActiveEffect(prone, {active: true});
+  }
   return dropHeldItems(actor).catch(error => { report(error); return []; });
 }
 
@@ -181,39 +204,50 @@ async function offerDeathrattle(actor, {attacker, weapons}) {
   }
 }
 
-async function startBleeding(actor) {
+async function startBleeding(actor, damageApplicationId) {
   const existing = status(actor, BLEEDING);
   if (existing?.active) return;
   const combat = game.combat;
   const index = combat?.turns.findIndex(entry => entry.actor?.uuid === actor.uuid) ?? -1;
   const bleedingStart = combat?.started && index >= 0 ? {combatId: combat.id, round: combat.round + Number(index <= combat.turn)} : null;
   if (existing) {
-    await existing.update({disabled: false, [flag("bleedingStart")]: bleedingStart, [flag("lastBleedingRoll")]: null});
+    const update = {disabled: false, [flag("bleedingStart")]: bleedingStart, [flag("lastBleedingRoll")]: null};
+    if (damageApplicationId) {
+      const prior = existing._source.flags?.[MODULE_ID];
+      update[flag("damageApplicationId")] = damageApplicationId;
+      update[flag("damageBleedingBefore")] = {disabled: existing._source.disabled,
+        bleedingStart: prior?.bleedingStart ?? null, lastBleedingRoll: prior?.lastBleedingRoll ?? null,
+        damageApplicationId: prior?.damageApplicationId ?? null};
+    }
+    await existing.update(update);
     return;
   }
   const data = foundry.utils.deepClone(definition(BLEEDING));
   data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {bleedingStart}});
+  if (damageApplicationId) data.flags[MODULE_ID].damageApplicationId = damageApplicationId;
   await actor.toggleActiveEffect(data, {active: true});
 }
 
-export function incapacitate(actor, location, target, source) {
+export function incapacitate(actor, location, target, source, damage) {
   if (!creature(actor) || !actor.isOwner) return;
   return queue(transitions, actor, async () => {
+    const damageApplicationId = damage?.damageApplicationId;
     const alreadyIncapacitated = status(actor, INCAPACITATED)?.active;
-    await applyIncapacitated(actor);
+    await applyIncapacitated(actor, damage);
+    damage?.onIncapacitated?.(!alreadyIncapacitated);
     if (alreadyIncapacitated) return;
-    if (!actor.isWildcard) return fallProne(actor);
+    if (!actor.isWildcard) return fallProne(actor, damageApplicationId);
     const reaction = deathrattleAttack(actor, target, source);
-    let dropped = reaction ? null : await fallProne(actor);
+    let dropped = reaction ? null : await fallProne(actor, damageApplicationId);
     const name = foundry.utils.escapeHTML(actor.name);
     const roll = await automaticVigor(actor, text("SWADE.DamageApplicator.Incapacitation.InjuryRoll"), recoveryOptions(actor, "incapacitation"));
-    if (!roll) return postOutcome(actor, fallParagraph(name, dropped ?? await fallProne(actor)));
+    if (!roll) return postOutcome(actor, fallParagraph(name, dropped ?? await fallProne(actor, damageApplicationId)));
     const protectedFromDeath = deathProtected(actor);
     const duration = injuryDuration(roll, protectedFromDeath);
     const attempt = duration === "fatal" ? await cheatDeath(actor) : null;
     if (duration === "fatal" && !attempt?.survives) await markDefeated(actor, true);
     const startsBleeding = duration === "permanent" && !protectedFromDeath;
-    if (startsBleeding) await startBleeding(actor);
+    if (startsBleeding) await startBleeding(actor, damageApplicationId);
     const preventInjury = enabled(recovery(actor).preventInjury);
     const key = {fatal: "Dies", permanent: startsBleeding ? "PermanentInjury" : "PermanentInjuryHND",
       healed: "TemporaryInjury", day: "ShortInjury"}[duration];
@@ -222,27 +256,53 @@ export function incapacitate(actor, location, target, source) {
       : game.i18n.format(`SWADE.DamageApplicator.Incapacitation.${key}`, {name});
     const suffersInjury = duration !== "fatal" && !preventInjury;
     if (reaction) {
-      if (suffersInjury) await rollInjury(actor, duration, location).catch(report);
+      if (suffersInjury) await rollInjury(actor, duration, location, damageApplicationId).catch(report);
       await offerDeathrattle(actor, reaction).catch(report);
-      dropped = await fallProne(actor);
+      dropped = await fallProne(actor, damageApplicationId);
     }
     await postOutcome(actor, stabilisationParagraph(roll) + fallParagraph(name, dropped) + outcome + survivalParagraph(attempt));
-    if (!reaction && suffersInjury) await rollInjury(actor, duration, location);
+    if (!reaction && suffersInjury) await rollInjury(actor, duration, location, damageApplicationId);
   });
 }
 
-export async function applyWounds(actor, token, incoming, {gritty = false, location, source} = {}) {
+export function waitForIncapacitation(actor) {
+  return transitions.get(actor.uuid)?.catch(report);
+}
+
+export async function applyWounds(actor, token, incoming, {gritty = false, location, source, message, automatic = false, damageApplicationId} = {}) {
   return queue(woundWrites, actor, async () => {
     const {value, max} = actor.system.wounds;
     const result = woundApplication(value, max, incoming);
-    if (result.value !== value) await actor.update({"system.wounds.value": result.value});
+    const context = message?.flags?.["swade-better-effects"]?.context;
+    const sfx = message && {messageId: message.id, targetUuid: token?.uuid, rollFlags: context?.roll};
+    if (result.value !== value) {
+      const updated = await actor.update({"system.wounds.value": result.value}, sfx && {betterCombatSfx: sfx});
+      if (!updated || actor.system.wounds.value <= value)
+        throw new Error(`Foundry or another module prevented the Wound update for ${actor.name}.`);
+    }
+    const woundsAdded = actor.system.wounds.value - value;
+    let incapacitated = false;
     if (result.overflow) {
-      const transition = creature(actor) ? incapacitate(actor, location, token, source) : applyIncapacitated(actor);
-      await transition?.catch(report);
+      const committed = Promise.withResolvers();
+      const onIncapacitated = changed => {
+        incapacitated = changed;
+        if (changed && !woundsAdded) Hooks.callAll("swadeBetterCombatWoundOverflow", actor, sfx);
+        committed.resolve();
+      };
+      const transition = creature(actor) ? incapacitate(actor, location, token, source, {automatic, sfx, onIncapacitated, damageApplicationId})
+        : applyIncapacitated(actor).then(() => onIncapacitated(true));
+      if (transition) {
+        const recovery = transition.catch(error => {
+          if (!woundsAdded && !incapacitated) throw error;
+          report(error);
+        });
+        await (automatic ? Promise.race([committed.promise, recovery]) : recovery);
+      }
     }
     else if (gritty && incoming > 0 && actor.isWildcard && game.settings.get("swade", "grittyDamage")) {
-      await rollInjury(actor, "healed", location).catch(report);
+      await rollInjury(actor, "healed", location, damageApplicationId).catch(report);
     }
+    return {woundsAdded, incapacitated};
   });
 }
 
@@ -335,7 +395,7 @@ export function installIncapacitation() {
   Hooks.on("updateActor", (actor, changes, options, userId) => {
     if (!creature(actor) || userId !== game.user.id || !actor.isOwner) return;
     if (options.betterCombatWoundOverflow?.[actor.uuid]) void incapacitate(actor)?.catch(report);
-    else if (foundry.utils.getProperty(changes, "system.wounds.value") === 0) void expireInjuries(actor, true).catch(report);
+    else if (!options.revertingDamage && foundry.utils.getProperty(changes, "system.wounds.value") === 0) void expireInjuries(actor, true).catch(report);
   });
   Hooks.on("swadeIncapacitation", (actor, statuses) => {
     if (!creature(actor) || !actor.isOwner) return;
@@ -350,7 +410,7 @@ export function installIncapacitation() {
     const active = status(actor, INCAPACITATED)?.active;
     const defeat = status(actor, defeatedId());
     const handling = transitions.has(actor.uuid);
-    if ((game.users.activeGM?.id ?? userId) === game.user.id) {
+    if (!handling && (game.users.activeGM?.id ?? userId) === game.user.id) {
       await markCombatants(actor, !!active || !!(defeat && (!automated(defeat) || defeat.flags?.[MODULE_ID]?.fatal)));
     }
     if (game.user.id !== userId || !actor.isOwner || handling || transitions.has(actor.uuid)) return;

@@ -4,21 +4,27 @@ import {installAttacks, attackOutcome, attackSource, copyAttackSource, damagePro
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
 import {maneuverDamageModifiers, registerManeuvers} from "./maneuvers.mjs";
-import {ammoChoices, bonusDamageFormula, canManageCharge, damageOptions, installEquipment, isAmmunitionSupply, loadedAmmoInfo, loadedChargeInfo, reloadAmmo, servicePack, supplyFits, unloadAmmo, weaponRangeInput} from "./equipment.mjs";
-import {canManageAmmo} from "./ammunition-manager.mjs";
+import {ammoChoices, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
+  isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponRangeInput} from "./equipment.mjs";
+import {canManageAmmo, isAmmunitionDrop, promptAmmunitionDrop} from "./ammunition-manager.mjs";
 import {manageEquipment, openReload, renderEquipment} from "./equipment-ui.mjs";
 import {openChargeManager, openPack} from "./charge-manager.mjs";
 import {openSupplyView} from "./supply-view.mjs";
 import {installIllumination, registerIllumination} from "./illumination.mjs";
 import {installTurnActions, registerTurnActions} from "./turn-actions.mjs";
-import {installIncapacitation} from "./incapacitation.mjs";
+import {installIncapacitation, waitForIncapacitation} from "./incapacitation.mjs";
 import {installAmmunitionInventory, registerAmmunition} from "./ammunition-sheet.mjs";
+import {installMagazineInventory, promptMagazineShotDrop} from "./magazine-manager.mjs";
 import {ammunitionNote, renderAmmunitionNote} from "./ammunition-notes.mjs";
 import {registerAttachmentType} from "./attachment-sheet.mjs";
-import {attachmentFlags, installAttachmentPreparation, mountParent} from "./attachments.mjs";
+import {attachmentFlags, chassisCarryMultiplier, installAttachmentPreparation, mountParent, requiresTwoHands} from "./attachments.mjs";
+import {bindAttachmentPreload, canDropAttachment, canManageAttachments, openAttachments, promptInstallAttachment} from "./attachment-manager.mjs";
 import {editAttachmentEffect, installAttachmentEffectGuards} from "./attachment-effects.mjs";
 import {registerAttachmentEffectLinks} from "./attachment-effect-links.mjs";
 import {registerWeaponSounds} from "./weapon-sfx.mjs";
+import {registerSfxEngine} from "./sfx-engine-settings.mjs";
+import {installSfxEngine, setSfxEngineRules} from "./sfx-engine.mjs";
+import {installAutomaticDamage, registerAutomaticDamage} from "./automatic-damage.mjs";
 import {installLegacyCombat} from "./legacy-combat.mjs";
 import {armorDefenseFor, installArmorCharges, spendArmorForDamage, waitForHitArmor} from "./armor-charges.mjs";
 import {canRecoverShaken, installStunCharge, runStunChargeMacro, stunAfterDamage} from "./stun-charge.mjs";
@@ -33,16 +39,21 @@ import {suppressionActionId} from "./suppression-library.mjs";
 import {installEncounterSelection} from "./encounter-selection.mjs";
 import {installBookGear} from "./book-gear.mjs";
 import {registerCompendiumFolders} from "./compendium-folders.mjs";
+import {installProneMovement, waitForStanding} from "./combat-positions.mjs";
+import {installBystanders, registerBystanders} from "./bystanders.mjs";
 
 Hooks.once("init", () => {
   registerAdvancedTargeting();
   registerIllumination();
   registerWeaponSounds();
+  registerSfxEngine(setSfxEngineRules);
+  registerAutomaticDamage();
   registerAmmunition();
   registerAttachmentType();
   registerReactions();
   registerTurnActions();
   registerCompendiumFolders();
+  registerBystanders();
 });
 
 Hooks.once("setup", () => {
@@ -53,6 +64,7 @@ Hooks.once("setup", () => {
   }));
   registerManeuvers();
   installAmmunitionInventory();
+  installMagazineInventory();
   installAttachmentPreparation();
   installAttachmentEffectGuards();
   registerAttachmentEffectLinks();
@@ -72,6 +84,10 @@ Hooks.once("setup", () => {
   installAim();
   installSuppression();
   installEncounterSelection();
+  installProneMovement();
+  installBystanders();
+  installSfxEngine();
+  installAutomaticDamage();
   installBookGear();
   Hooks.on("renderApplicationV2", renderEquipment);
   Hooks.on("renderChatMessageHTML", renderAttack);
@@ -80,12 +96,18 @@ Hooks.once("setup", () => {
   game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, copyAttackSource, attackOutcome, attackSource,
     rollAdjustment, rollAttackDamage, spendStationResources, maneuverDamageModifiers, damageProfiles, damageOptions, weaponDamageFormula, bonusDamageFormula, calculateDamage, damageTargets,
     resolveMessageDamage, damageBreakdown, ammunitionNote, canApplyDamage, applyWounds, canManageAmmo, isAmmunitionSupply,
-    loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, loadedChargeInfo, canManageCharge, openChargeManager, openSupplyView,
-    manageEquipment, editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, weaponRangeInput,
+    isAmmunitionDrop, promptAmmunitionDrop, isMagazineShotDrop, promptMagazineShotDrop, canUnloadMagazine, unloadMagazineShots,
+    loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, chassisCarryMultiplier, loadedChargeInfo, canManageCharge, openChargeManager, openSupplyView,
+    manageEquipment, canManageAttachments, openAttachments, bindAttachmentPreload, canDropAttachment, promptInstallAttachment, requiresTwoHands,
+    editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, weaponRangeInput,
     async libraryActions() {
       const pack = game.packs.get(MODULE_ID + ".actions");
       if (!pack?.visible) return [];
       return (await Promise.all([aimActionId, suppressionActionId].map(id => pack.getDocument(id)))).filter(Boolean);
+    },
+    async waitForDamageRecovery(actor) {
+      await waitForIncapacitation(actor);
+      await waitForStanding(actor);
     },
     armorDefenseFor, spendArmorForDamage, waitForHitArmor, canRecoverShaken, runStunChargeMacro, stunAfterDamage, poweredAfterDamage});
 });

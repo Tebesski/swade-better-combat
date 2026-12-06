@@ -54,18 +54,31 @@ function projectedId(attachmentId, effectId) {
   return `bcf${hash.toString(36).padStart(13, "0")}`;
 }
 
+function resolveAttachmentSkill(data, actor) {
+  const skill = attachmentEffectSource(data)?.skill;
+  if (!skill || !actor?.itemTypes?.skill) return;
+  const skills = actor.itemTypes.skill;
+  if (skills.some(item => item.name === skill.name)) return;
+  const match = skills.find(item => item.system.swid === skill.swid);
+  if (!match) return;
+  const key = `@Skill{${skill.name}}[system.die.modifier]`;
+  for (const change of data.system?.changes ?? []) {
+    if (change.key === key) change.key = `@Skill{${match.id}}[system.die.modifier]`;
+  }
+}
+
 export function projectAttachmentEffects(host, attachments) {
   const effects = host.effects;
   if (!effects) return;
   const old = projected.get(host);
   if (!old && !attachments.length) return;
-  if (old) for (const [id, effect] of old) {
-    if (effects.get(id) === effect) effects.delete(id, {modifySource: false});
-  }
   const current = new Map();
+  const equal = globalThis.foundry?.utils?.equals;
   for (const attachment of attachments) for (const effect of attachmentEffects(attachment)) {
     const id = projectedId(attachment.id, effect.id);
-    if (effects.has(id)) continue;
+    const prior = old?.get(id);
+    const present = effects.get(id);
+    if (present && present !== prior?.copy) continue;
     const source = linkedAttachmentSource(effect, host.actor);
     const data = source ? attachmentData(source, attachmentEffectSource(effect)) : effect.toObject();
     data.name = attachmentEffectName(effect, source ?? effect);
@@ -74,10 +87,27 @@ export function projectAttachmentEffects(host, attachments) {
     data.transfer = data.type !== "modifier";
     data.start = null;
     data.duration = {};
+    resolveAttachmentSkill(data, host.actor);
+    if (present && equal?.(prior.data, data)) {
+      // Preserve identity while allowing the host's normal preparation to recalculate the effect.
+      projectedCopies.set(present, effect);
+      current.set(id, prior);
+      continue;
+    }
     const copy = effects.createDocument(data);
     projectedCopies.set(copy, effect);
     effects.set(id, copy, {modifySource: false});
-    current.set(id, copy);
+    current.set(id, {copy, data});
+  }
+  if (old) for (const [id, {copy}] of old) {
+    if (!current.has(id) && effects.get(id) === copy) effects.delete(id, {modifySource: false});
+  }
+  if (current.size > 1) {
+    const order = [...current.keys()];
+    if ([...effects.keys()].filter(id => current.has(id)).some((id, index) => id !== order[index])) {
+      for (const id of order) effects.delete(id, {modifySource: false});
+      for (const [id, {copy}] of current) effects.set(id, copy, {modifySource: false});
+    }
   }
   if (current.size) projected.set(host, current);
   else if (old) projected.delete(host);
@@ -101,7 +131,7 @@ export function editAttachmentEffect(effect, {standard = false} = {}) {
 }
 
 export function installAttachmentEffectGuards() {
-  wrapMethod(globalThis.foundry?.applications.sheets.ActiveEffectConfig.prototype, "render", function (original, ...args) {
+  wrapMethod(globalThis.foundry?.applications?.sheets?.ActiveEffectConfig?.prototype, "render", function (original, ...args) {
     return editAttachmentEffect(this.document, {standard: true}) ?? original(...args);
   });
   wrapMethod(CONFIG.ActiveEffect.documentClass, "applyChange", function (original, target, change, ...args) {

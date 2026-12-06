@@ -1,4 +1,4 @@
-import {attackOutcome} from "./attacks.mjs";
+import {attackHitEvaluator} from "./attacks.mjs";
 import {chargeTrigger, equipmentData, firstTraitDieIsOne, powerState, withInventory} from "./equipment.mjs";
 import {MODULE_ID, calledShotFor, optionalFlag, report} from "./shared.mjs";
 import {runPoweredBehaviors} from "./powered-outcomes.mjs";
@@ -33,7 +33,9 @@ export function armorDefenseFor(message, token, location = calledShotFor(message
 function reactiveArmor(actor, trigger, location) {
   const coverage = locations[location] ?? locations.torso;
   const effects = game.modules.get("swade-better-effects")?.api;
-  return actor.items.filter(item => {
+  const types = actor.items.documentsByType;
+  const gear = types ? [...types.armor ?? [], ...types.shield ?? []] : actor.items;
+  return gear.filter(item => {
     if (item.type !== "shield" && item.type !== "armor") return false;
     if (!item.isReadied || item.type === "armor" && !coverage.some(part => item.system.locations?.[part])) return false;
     const data = equipmentData(item);
@@ -44,7 +46,7 @@ function reactiveArmor(actor, trigger, location) {
 }
 
 export async function spendArmorCharges(actor, trigger, id, location = "torso", roll, naturalOne) {
-  if (!actor?.isOwner || !id) return;
+  if (!actor?.isOwner || !id || !reactiveArmor(actor, trigger, location).length) return [];
   return withInventory(actor, async () => {
     const event = `${trigger}:${id}`;
     const updates = [];
@@ -103,7 +105,8 @@ export async function spendArmorForDamage(message, token, {wounds, shaken, id, l
 }
 
 export function waitForHitArmor(message) {
-  return pending.get(attackIdFor(message));
+  const attack = message?.flags?.[MODULE_ID]?.attack;
+  return pending.get(attackIdFor(message) ?? (attack && (attack.id ?? message.id)));
 }
 
 async function chargeHitTargets(message, attack, id) {
@@ -119,15 +122,21 @@ async function chargeHitTargets(message, attack, id) {
   }
   const called = calledShotFor(message);
   if (called && (called.kind === "item" || !Number.isFinite(called.targetNumber))) return;
-  const targets = (called ? [{uuid: called.tokenUuid}] : attack.targets ?? []).map(({uuid}) => uuid && foundry.utils.fromUuidSync(uuid))
-    .filter(token => token?.actor?.isOwner && reactiveArmor(token.actor, "hit", called?.id).length);
-  if (!targets.length) return;
+  const location = called?.id ?? "torso";
+  const rows = called ? [{...attack.targets?.find(row => row.uuid === called.tokenUuid), uuid: called.tokenUuid, tn: called.targetNumber}]
+    : attack.targets ?? [];
+  const targets = rows.flatMap(row => {
+    const token = row.uuid && foundry.utils.fromUuidSync(row.uuid);
+    return token?.actor?.isOwner && reactiveArmor(token.actor, "hit", location).length ? [{row, token}] : [];
+  });
+  if (!targets.length || (message.isCritfail ?? message.significantRoll?.isCritfail) && !rows.some(row => row.accidentalHits?.length)) return;
   const effects = game.modules.get("swade-better-effects")?.api;
-  const context = effects?.getRollContext?.(message);
-  for (const token of targets) {
-    const conditional = !called && context ? effects.traitAdjustment(context, token).value - (context.traitApplied ?? 0) : 0;
-    if (attackOutcome(message, token, conditional, called?.targetNumber)?.hit)
-      await armorReacts(message, token, "hit", id, called?.id, context);
+  const context = !called && effects?.getRollContext?.(message);
+  const hitsFor = attackHitEvaluator(message, attack);
+  for (const {row, token} of targets) {
+    const conditional = context && context.traitTargetUuid !== row.uuid && effects.traitAdjustment
+      ? effects.traitAdjustment(context, token).value - (context.traitApplied ?? 0) : 0;
+    if (hitsFor(row, conditional).length) await armorReacts(message, token, "hit", id, location, context);
   }
 }
 
@@ -136,7 +145,8 @@ function queueHitArmor(message, suppressionOnly = false) {
   const attack = message.getFlag(MODULE_ID, "attack");
   if (!attack?.kind || attack.reactionOnly || suppressionOnly && !attack.suppression) return;
   const hasHitsToCheck = attack.suppression ? message.getFlag(MODULE_ID, "suppression")?.selected?.length
-    : Number.isFinite(message.significantRoll?.total) && (attack.targets?.length || calledShotFor(message)?.tokenUuid);
+    : message.significantRoll?.options?.rollType !== "damage" && Number.isFinite(message.significantRoll?.total)
+      && (attack.targets?.length || calledShotFor(message)?.tokenUuid);
   if (!hasHitsToCheck) return;
   const id = attack.id ?? message.id;
   const task = Promise.resolve(pending.get(id)).catch(() => {}).then(() => chargeHitTargets(message, attack, id))
@@ -147,7 +157,16 @@ function queueHitArmor(message, suppressionOnly = false) {
 export function installArmorCharges() {
   Hooks.on("createChatMessage", message => queueHitArmor(message));
   Hooks.on("updateChatMessage", (message, changes) => {
-    if (Object.hasOwn(changes, `flags.${MODULE_ID}.suppression.selected`)
-      || changes.flags?.[MODULE_ID]?.suppression?.selected !== undefined) queueHitArmor(message, true);
+    const combat = changes.flags?.[MODULE_ID];
+    if (Object.hasOwn(changes, `flags.${MODULE_ID}.suppression.selected`) || combat?.suppression?.selected !== undefined) {
+      queueHitArmor(message, true);
+      return;
+    }
+    if (message.getFlag(MODULE_ID, "attack")?.suppression) return;
+    if (Object.hasOwn(changes, "rolls") || combat?.attack?.targets !== undefined || combat?.adjustment !== undefined
+      || Object.hasOwn(changes, `flags.${MODULE_ID}.attack.targets`) || Object.hasOwn(changes, `flags.${MODULE_ID}.adjustment`)
+      || changes.flags?.["swade-tools"]?.gmmod !== undefined || Object.hasOwn(changes, "flags.swade-tools.gmmod")) {
+      queueHitArmor(message);
+    }
   });
 }

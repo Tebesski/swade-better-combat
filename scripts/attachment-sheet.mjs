@@ -1,5 +1,7 @@
 import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
-import {ATTACHMENT_TYPE, ATTACHMENT_SLOTS, attachmentFlag, mountParent, normalizeSlot, slotType} from "./attachments.mjs";
+import {ATTACHMENT_TYPE, ATTACHMENT_SLOTS, attachedItems, attachmentFlag, attachmentSlots, attachmentSpace,
+  mountParent, normalizeSlot, occupiedAttachmentSpaces, slotType} from "./attachments.mjs";
+import {chassisMod} from "./chassis.mjs";
 import {attachmentEffects, attachmentEffectName, attachmentEffectSource, droppedAttachmentEffects, editAttachmentEffect} from "./attachment-effects.mjs";
 import {linkedAttachmentSource} from "./attachment-effect-links.mjs";
 import {withInventory} from "./equipment.mjs";
@@ -23,6 +25,39 @@ const shapes = [["scone", "Small cone"], ["cone", "Cone"], ["stream", "Stream"],
 const effectRowsTemplate = `modules/${MODULE_ID}/templates/attachment-effect-rows.hbs`;
 const defaultIcon = "icons/tools/tech/badge-communicator.webp";
 
+function configuredField(field) {
+  if (field.type === "checkbox") return field.checked;
+  if (field.type === "color") return field.value !== laserColor();
+  const name = field.getAttribute("name");
+  if (name.endsWith(".recoil") || name.includes(".penalties.")) return !!Number(field.value);
+  return !!String(field.value ?? "").trim();
+}
+
+function refreshOptionCounts(root) {
+  for (const section of root?.querySelectorAll("[data-count-options]") ?? []) {
+    const kind = section.dataset.countOptions;
+    let count;
+    if (kind === "effects") count = section.querySelectorAll("[data-attachment-effect-rows] li").length;
+    else if (kind === "actions") count = [...section.querySelectorAll('[data-attachment-action] [data-field="name"]')]
+      .filter(input => input.value.trim()).length;
+    else count = [...section.querySelectorAll("input[name], select[name], file-picker[name]")].filter(configuredField).length;
+    section.querySelector(":scope > summary > [data-option-count]").textContent = count ? ` (${count})` : "";
+  }
+}
+
+function chassisRulesFor(item) {
+  const mod = chassisMod(item);
+  if (!mod) return [];
+  const rules = [mod.requiresPower ? "Active while fitted to a worn, powered chassis." : "Works without battery power."];
+  if (mod.skill) rules.push(`Adds ${mod.skill.value > 0 ? "+" : ""}${mod.skill.value} to ${mod.skill.name} rolls.`);
+  if (mod.battery) rules.push(`${mod.battery.duration / 3600} hours of runtime and ${mod.battery.recharge / 3600} hours to recharge.`);
+  if (mod.fitSeconds) rules.push(`Ready ${mod.fitSeconds / 60} in-game minutes after fitting.`);
+  const notes = {"armor-panel": "+1 Armour per fitted panel.", "mule-pack": "Increases Weight and Bulk carrying limits by 60%.",
+    "weapon-mount": "Adds a shoulder weapon slot.", "comm-unit": "Extends comm range to 500 miles.", "magnetic-grapples": "Supports movement along metal surfaces."};
+  if (notes[mod.group]) rules.push(notes[mod.group]);
+  return rules;
+}
+
 export function registerAttachmentType() {
   class AttachmentData extends CONFIG.Item.dataModels.gear {}
   const {HandlebarsApplicationMixin} = foundry.applications.api;
@@ -34,7 +69,10 @@ export function registerAttachmentType() {
           const row = this.element.querySelector("[data-attachment-action-template]").content.firstElementChild.cloneNode(true);
           this.element.querySelector("[data-action-list]").append(row);
         },
-        removeAction(_event, button) { button.closest("[data-attachment-action]").remove(); },
+        removeAction(_event, button) {
+          button.closest("[data-attachment-action]").remove();
+          refreshOptionCounts(this.element);
+        },
         openAttachmentEffect(event, link) {
           event.preventDefault();
           const effect = this.item.effects.get(link.dataset.effectId);
@@ -69,11 +107,19 @@ export function registerAttachmentType() {
 
     async refreshEffectRows() {
       const rows = this.element?.querySelector("[data-attachment-effect-rows]");
-      if (rows) rows.innerHTML = await this.renderEffectRows();
+      if (rows) {
+        rows.innerHTML = await this.renderEffectRows();
+        refreshOptionCounts(this.element);
+      }
     }
 
     async _onRender(context, options) {
       await super._onRender(context, options);
+      refreshOptionCounts(this.element);
+      const body = this.element.querySelector(".better-combat-attachment-body");
+      for (const event of ["input", "change"]) body.addEventListener(event, event => {
+        if (event.target.closest("[data-count-options]")) refreshOptionCounts(body);
+      });
       const details = this.element.querySelector("[data-attachment-effects]");
       details.addEventListener("keydown", event => {
         const link = event.target.closest("a[data-action]");
@@ -114,7 +160,8 @@ export function registerAttachmentType() {
         {relativeTo: this.item, secrets: this.item.isOwner});
       return {...context, item: this.item, system: this.item.system, slot: data.slot || "scope", slots: ATTACHMENT_SLOTS,
         description, effectRows: await this.renderEffectRows(), hasEffects: attachmentEffects(this.item).length > 0,
-        flags: (data.flags ?? []).join(", "), mounted: !!mountParent(this.item),
+        flags: (data.flags ?? []).join(", "), space: attachmentSpace(this.item), chassisRules: chassisRulesFor(this.item),
+        mounted: !!mountParent(this.item),
         toggleable: data.toggleable, toggleSounds: data.toggleSounds, laser: data.laser, laserColor: laserColor(data.laser?.color),
         weaponSounds: Object.entries(attachmentSoundFields).map(([key, label]) => ({key, label, value: data.weaponSounds?.[key]})),
         recoil: data.recoil,
@@ -130,8 +177,16 @@ export function registerAttachmentType() {
       const data = super._processFormData(event, form, formData);
       const config = data.flags?.[MODULE_ID]?.attachment;
       if (!config) return data;
-      config.slot = mountParent(this.item) ? slotType(this.item) : normalizeSlot(config.slot);
+      const parent = mountParent(this.item);
+      config.slot = parent ? slotType(this.item) : normalizeSlot(config.slot);
       if (!config.slot) throw new Error("Enter an attachment type.");
+      config.space = Number(config.space);
+      if (!Number.isSafeInteger(config.space) || config.space < 1) throw new Error("Enter a whole number of attachment spaces, at least 1.");
+      if (parent && config.space > attachmentSpace(this.item)) {
+        const others = attachedItems(parent).filter(item => item !== this.item);
+        const available = attachmentSlots(parent)[config.slot] - occupiedAttachmentSpaces(others, config.slot);
+        if (!(config.space <= available)) throw new Error("The host does not have enough spaces of this type.");
+      }
       const flags = String(config.flags ?? "").split(/[,\n]/).map(flag => flag.trim()).filter(Boolean);
       config.flags = [...new Set(flags.map(flag => game.modules.get("swade-better-effects")?.api?.normalizeFlag?.(flag) ?? flag.toLowerCase()).filter(Boolean))];
       config.toggleSounds = {on: config.toggleSounds?.on?.trim() ?? "", off: config.toggleSounds?.off?.trim() ?? ""};

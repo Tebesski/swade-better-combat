@@ -1,9 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {legacyPoweredActions, poweredActionAvailability, poweredDamageFormula, poweredOutcomeMatches, poweredRollChanges, selectPoweredActions} from "../scripts/powered-actions.mjs";
+import {runPoweredBehaviors} from "../scripts/powered-outcomes.mjs";
 
 const rule = (id, overrides = {}) => ({id, name: id, trigger: "attack", mode: "spend", cost: 1, behaviors: [], ...overrides});
 const gear = (poweredActions, overrides = {}) => ({poweredActions, pack: {charge: 5, profile: {capacity: 5, duration: 0, code: "cell"}}, ...overrides});
+
+test("powered cards and roll requests still post with partial companion APIs", async () => {
+  const previous = {game: globalThis.game, foundry: globalThis.foundry, ChatMessage: globalThis.ChatMessage};
+  const power = {documentName: "Item", uuid: "Item.power", type: "power", system: {description: "A flash of light."},
+    toAnchor: () => ({outerHTML: "<a>Flash</a>"}), testUserPermission: () => true};
+  const messages = [];
+  let lookups = 0;
+  globalThis.game = {user: {id: "gm"}, modules: new Map([
+    ["swade-better-templates", {api: {placeTemplate() {}}}],
+    ["swade-better-effects", {api: {postApplicationRequest: () => assert.fail("Missing the request builder")}}]
+  ])};
+  globalThis.foundry = {
+    utils: {fromUuid: async () => power, escapeHTML: String},
+    applications: {ux: {TextEditor: {implementation: {enrichHTML: async value => value}}}}
+  };
+  globalThis.ChatMessage = {getSpeaker: () => ({}), create: async data => messages.push(data)};
+  try {
+    const item = {uuid: "Actor.actor.Item.gear", actor: {uuid: "Actor.actor", name: "Hero",
+      getActiveTokens: () => { lookups++; return []; }}};
+    await runPoweredBehaviors([rule("Pulse", {behaviors: [
+      {type: "power", uuid: power.uuid}, {type: "request", trait: "Vigor"}]})], {item});
+    assert.equal(lookups, 1);
+    assert.equal(messages.length, 2);
+    assert.match(messages[0].content, /Flash/);
+    assert.doesNotMatch(messages[0].content, /Place template/);
+    assert.match(messages[1].content, /Vigor/);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
 
 test("powered actions add their costs, honor pack types and reserve successful attack costs", () => {
   const attack = rule("attack", {cost: 2}), timed = rule("timed", {mode: "continuous"});

@@ -5,6 +5,7 @@ import {MODULE_ID} from "./shared.mjs";
 const height = 18;
 const visorColors = {green: "#70ff9a", blue: "#68baff"};
 const channel = `module.${MODULE_ID}`;
+const boardViewports = new WeakMap();
 let geometryVersion = 0;
 
 export function laserColor(value) {
@@ -87,15 +88,21 @@ function laserEnd(source, origin, end) {
   }
   const walls = canvas.walls?.quadtree?.getObjects(bounds) ?? canvas.walls?.placeables ?? [];
   const length = Math.hypot(dx, dy);
+  const intersections = [];
   for (const wall of walls) {
     if (wall.destroyed || wall.isOpen || !wall.edge?.sight) continue;
     const t = wallIntersection(origin, end, wall.coords);
     if (t >= first) continue;
-    const visible = !canvas.visibility.tokenVision || [-1, 1].some(side => {
+    if (canvas.visibility.tokenVision) intersections.push(t);
+    else first = t;
+  }
+  intersections.sort((a, b) => a - b);
+  for (const t of intersections) {
+    const visible = [-1, 1].some(side => {
       const sample = t + side / length;
       return canvas.visibility.testVisibility({x: origin.x + dx * sample, y: origin.y + dy * sample, elevation: source.document.elevation}, {tolerance: 0});
     });
-    if (visible) first = t;
+    if (visible) { first = t; break; }
   }
   return {point: first < Infinity ? {x: origin.x + dx * first, y: origin.y + dy * first} : end, hit: first < Infinity};
 }
@@ -112,45 +119,74 @@ export function createLaserCollision(source) {
   };
 }
 
-function paintBeam(ctx, length, color, enhanced, hit, time) {
+function beamGlow(ctx, color, enhanced) {
   const center = height / 2;
-  const ripple = (x, seed = 0) => 0.5 + 0.25 * Math.sin(x * 0.075 - time * 1.4 + seed)
-    + 0.25 * Math.sin(x * 0.032 + time * 1.1 - seed);
-  const haze = ctx.createLinearGradient(0, 0, Math.max(1, length), 0);
-  for (let i = 0; i <= 12; i++) {
-    const fade = i === 0 ? 0.3 : 1;
-    const alpha = fade * (0.11 + 0.08 * ripple(length * i / 12));
-    haze.addColorStop(i / 12, color + Math.round(alpha * 255).toString(16).padStart(2, "0"));
-  }
-  ctx.fillStyle = haze;
-  ctx.shadowColor = color;
-  ctx.shadowBlur = enhanced ? 8 : 4;
-  ctx.fillRect(0, center - (enhanced ? 1.7 : 1), length, enhanced ? 3.4 : 2);
-  ctx.shadowBlur = 0;
+  const radius = enhanced ? 8 : 5;
+  const glow = ctx.createLinearGradient(0, center - radius, 0, center + radius);
+  glow.addColorStop(0, color + "00");
+  glow.addColorStop(0.35, color + (enhanced ? "23" : "16"));
+  glow.addColorStop(0.5, color + (enhanced ? "55" : "30"));
+  glow.addColorStop(0.65, color + (enhanced ? "23" : "16"));
+  glow.addColorStop(1, color + "00");
+  return glow;
+}
+
+function paintBeam(ctx, length, color, enhanced, hit, glow) {
+  const center = height / 2;
+  const halfWidth = enhanced ? 3.1 : 2.4;
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, length, height);
   ctx.fillStyle = color;
-  ctx.globalAlpha = enhanced ? 0.78 : 0.46;
-  ctx.fillRect(0, center - 0.53, length, 1.06);
+  ctx.globalAlpha = enhanced ? 0.3 : 0.22;
+  ctx.fillRect(0, center - halfWidth, length, halfWidth * 2);
+  ctx.globalAlpha = enhanced ? 0.8 : 0.68;
+  ctx.fillRect(0, center - 1, length, 2);
   ctx.fillStyle = "#fff";
-  ctx.globalAlpha = enhanced ? 0.6 : 0.32;
-  ctx.fillRect(0, center - 0.24, length, 0.48);
-  ctx.fillStyle = color;
-  for (let x = 10; x < length - 2; x += 19 + 14 * ripple(x, 2)) {
-    ctx.globalAlpha = 0.07 + 0.25 * ripple(x, 4);
-    ctx.beginPath();
-    ctx.arc(x, center + 1.4 * Math.sin(x + time * 0.9), 0.35 + 0.35 * ripple(x, 7), 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.globalAlpha = enhanced ? 0.6 : 0.45;
+  ctx.fillRect(0, center - 0.45, length, 0.9);
+
   if (hit) {
     ctx.globalAlpha = enhanced ? 0.95 : 0.76;
-    ctx.shadowBlur = enhanced ? 8 : 4;
-    ctx.beginPath();
-    ctx.arc(length - 0.6, center, enhanced ? 2 : 1.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
+    const x = length - 0.6, radius = enhanced ? 7 : 4;
+    const impact = ctx.createRadialGradient(x, center, 0, x, center, radius);
+    impact.addColorStop(0, color);
+    impact.addColorStop(0.25, color + "a0");
+    impact.addColorStop(1, color + "00");
+    ctx.fillStyle = impact;
+    ctx.fillRect(x - radius, center - radius, radius * 2, radius * 2);
     ctx.fillStyle = "#fff";
     ctx.fillRect(length - 1.15, center - 0.35, 0.7, 0.7);
   }
   ctx.globalAlpha = 1;
+}
+
+function laserViewport(board, now) {
+  const previous = boardViewports.get(board);
+  if (previous?.time === now) return previous;
+  // All beams share a single layout read. Keep the viewport identity until its projection changes.
+  const {x, y, width, height} = board.getBoundingClientRect();
+  const {a, b, c, d, tx, ty} = canvas.stage.worldTransform;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  const rect = previous?.rect;
+  if (rect?.x === x && rect.y === y && rect.width === width && rect.height === height
+    && previous.a === a && previous.b === b && previous.c === c && previous.d === d
+    && previous.tx === tx && previous.ty === ty && previous.ratio === ratio) {
+    previous.time = now;
+    return previous;
+  }
+  const viewport = {time: now, rect: new PIXI.Rectangle(x, y, width, height), a, b, c, d, tx, ty, ratio};
+  boardViewports.set(board, viewport);
+  return viewport;
+}
+
+function beamLayout(origin, collision, viewport) {
+  const start = canvas.clientCoordinatesFromCanvas(origin), end = canvas.clientCoordinatesFromCanvas(collision.point);
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const entry = laserIntersection(start, end, viewport.rect), exit = 1 - laserIntersection(end, start, viewport.rect);
+  const length = Math.hypot(dx, dy) * (exit - entry);
+  if (!(length >= 1)) return null;
+  const transform = `translate(${start.x + dx * entry}px, ${start.y + dy * entry - height / 2}px) rotate(${Math.atan2(dy, dx)}rad)`;
+  return {length, width: Math.ceil(length) + 1, impact: collision.hit && exit === 1, transform};
 }
 
 function laserDisplay(source, board, getState, remoteUser) {
@@ -162,55 +198,56 @@ function laserDisplay(source, board, getState, remoteUser) {
   const ctx = overlay.getContext("2d");
   if (!ctx) return null;
   board.after(overlay);
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const collision = createLaserCollision(source);
   let frame, lastFrame = -Infinity;
-  let staticBeam;
+  let previousViewport, previousCollision, layout, paintedBeam, glow;
 
-  function animate(now) {
-    frame = requestAnimationFrame(animate);
+  function update(now) {
+    frame = requestAnimationFrame(update);
     if (now - lastFrame < 1000 / 30) return;
     lastFrame = now;
-    const state = getState(now);
-    if (!state || source.destroyed || remoteUser && (!source.visible || source.document.hidden || !source.renderable)) {
-      overlay.hidden = true;
+    if (remoteUser && (source.destroyed || !source.visible || source.document.hidden || !source.renderable)) {
+      if (!overlay.hidden) overlay.hidden = true;
       return;
     }
-    const {point: cursor, color} = state;
+    const viewport = laserViewport(board, now);
+    const state = getState(now, viewport);
+    if (!state) { if (!overlay.hidden) overlay.hidden = true; return; }
     const origin = source.center;
-    const {point, hit} = collision(origin, cursor);
-    const start = canvas.clientCoordinatesFromCanvas(origin), end = canvas.clientCoordinatesFromCanvas(point);
-    const dx = end.x - start.x, dy = end.y - start.y;
-    const bounds = board.getBoundingClientRect();
-    const viewport = new PIXI.Rectangle(bounds.x, bounds.y, bounds.width, bounds.height);
-    const entry = laserIntersection(start, end, viewport), exit = 1 - laserIntersection(end, start, viewport);
-    const length = Math.hypot(dx, dy) * (exit - entry);
-    if (!(length >= 1)) { overlay.hidden = true; return; }
-    const width = Math.ceil(length) + 1;
-    const ratio = Math.min(2, window.devicePixelRatio || 1);
-    const pixels = Math.ceil(width * ratio);
+    const intersection = collision(origin, state.point);
+    let resized = false;
+    if (viewport !== previousViewport || intersection !== previousCollision) {
+      const next = beamLayout(origin, intersection, viewport);
+      if (next) {
+        const pixels = Math.ceil(next.width * viewport.ratio), rows = Math.ceil(height * viewport.ratio);
+        resized = overlay.width !== pixels || overlay.height !== rows;
+        if (resized) { overlay.width = pixels; overlay.height = rows; }
+        if (next.width !== layout?.width) overlay.style.width = next.width + "px";
+        if (next.transform !== layout?.transform) overlay.style.transform = next.transform;
+      }
+      layout = next;
+      previousViewport = viewport;
+      previousCollision = intersection;
+    }
+    if (!layout) { if (!overlay.hidden) overlay.hidden = true; return; }
+    if (overlay.hidden) overlay.hidden = false;
+    const {length, width, impact} = layout;
+    const {ratio} = viewport;
     const tint = game.modules.get("swade-better-effects")?.api?.activeVisorTint?.();
     const enhanced = Object.hasOwn(visorColors, tint);
-    const beamColor = enhanced ? visorColors[tint] : color;
-    const impact = hit && exit === 1;
-    const resize = overlay.width !== pixels || overlay.height !== Math.ceil(height * ratio);
-    if (resize) {
-      overlay.width = pixels;
-      overlay.height = Math.ceil(height * ratio);
-      overlay.style.width = width + "px";
-    }
-    overlay.style.transform = `translate(${start.x + dx * entry}px, ${start.y + dy * entry - height / 2}px) rotate(${Math.atan2(dy, dx)}rad)`;
-    overlay.hidden = false;
-    const signature = reducedMotion.matches ? `${length}:${beamColor}:${enhanced}:${impact}:${ratio}` : undefined;
-    if (signature && signature === staticBeam && !resize) return;
-    staticBeam = signature;
+    const beamColor = enhanced ? visorColors[tint] : state.color;
+    if (!resized && paintedBeam?.length === length && paintedBeam.color === beamColor
+      && paintedBeam.enhanced === enhanced && paintedBeam.impact === impact && paintedBeam.ratio === ratio) return;
+    paintedBeam = {length, color: beamColor, enhanced, impact, ratio};
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    if (glow?.color !== beamColor || glow.enhanced !== enhanced || glow.ratio !== ratio)
+      glow = {color: beamColor, enhanced, ratio, gradient: beamGlow(ctx, beamColor, enhanced)};
     ctx.clearRect(0, 0, width, height);
-    paintBeam(ctx, length, beamColor, enhanced, impact, signature ? 0 : now / 1000);
+    paintBeam(ctx, length, beamColor, enhanced, impact, glow.gradient);
   }
 
   return {
-    show() { if (frame === undefined) frame = requestAnimationFrame(animate); },
+    show() { if (frame === undefined) frame = requestAnimationFrame(update); },
     hide() {
       cancelAnimationFrame(frame);
       frame = undefined;
@@ -224,34 +261,51 @@ export function createTargetingLaser(source, item, board) {
   const address = {kind: "targetingLaser", sceneId: source.document.parent.id, tokenId: source.id, userId: game.user.id};
   let active = activeLaser(source.actor, item);
   let pointer, lastSent, sentAt = -Infinity;
+  let previousPointer, previousViewport, previousColor, state;
+  let display;
   function stopSharing() {
     if (!lastSent) return;
     game.socket?.emit(channel, address);
     lastSent = null;
     sentAt = -Infinity;
   }
-  const display = laserDisplay(source, board, now => {
-    const point = canvas.canvasCoordinatesFromClient(pointer);
-    const state = {point, color: laserColor(active.color)};
-    if (source.document.hidden || source.destroyed) stopSharing();
+  function getState(now, viewport) {
+    if (source.destroyed) { stopSharing(); return null; }
+    if (pointer !== previousPointer || viewport !== previousViewport || active.color !== previousColor) {
+      const point = pointer === previousPointer && viewport === previousViewport
+        ? state.point : canvas.canvasCoordinatesFromClient(pointer);
+      state = {point, color: laserColor(active.color)};
+      previousPointer = pointer;
+      previousViewport = viewport;
+      previousColor = active.color;
+    }
+    if (source.document.hidden) stopSharing();
     else if (now - sentAt >= 1500 || now - sentAt >= 70 && (state.color !== lastSent?.color
-      || point.x !== lastSent?.point.x || point.y !== lastSent?.point.y)) {
+      || state.point.x !== lastSent?.point.x || state.point.y !== lastSent?.point.y)) {
       game.socket?.emit(channel, {...address, ...state});
       lastSent = state;
       sentAt = now;
     }
     return state;
-  });
-  if (!display) return null;
+  }
 
   function sync() {
-    if (active && pointer) display.show();
-    else { stopSharing(); display.hide(); }
+    if (active && pointer) {
+      if (display === undefined) display = laserDisplay(source, board, getState);
+      display?.show();
+    } else {
+      stopSharing();
+      display?.hide();
+    }
   }
   return {
-    point(event) { pointer = event && {x: event.clientX, y: event.clientY}; sync(); },
+    point(event) {
+      if (!event) pointer = null;
+      else if (event.clientX !== pointer?.x || event.clientY !== pointer?.y) pointer = {x: event.clientX, y: event.clientY};
+      sync();
+    },
     refresh() { active = source.actor && activeLaser(source.actor, item); sync(); },
-    destroy() { stopSharing(); display.destroy(); }
+    destroy() { stopSharing(); display?.destroy(); }
   };
 }
 

@@ -1,15 +1,17 @@
 import {MODULE_ID, report} from "./shared.mjs";
 import {canManageCharge, chargeSupply, compatibleSupplies, discardablePack, equipmentData, isCombatSupply, loadedChargeInfo,
-  powerState, servicePack, supplyData, supplyFits, withInventory} from "./equipment.mjs";
+  powerState, servicePack, supplyFits, withInventory} from "./equipment.mjs";
 import {legacyPoweredActions, poweredActionAvailability} from "./powered-actions.mjs";
 import {showSupplyMechanics, supplyDescription, supplySummary} from "./supply-view.mjs";
+import {chassisConfig, chassisMod} from "./chassis.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
 const windows = new WeakMap();
 const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
 
 function chargeChoices(item) {
-  return compatibleSupplies(item, "pack").map(source => ({source, ...chargeSupply(source, {includeApplications: false})})).filter(entry => entry.usable);
+  return compatibleSupplies(item, "pack").map(source => ({source, ...chargeSupply(source, {host: item, includeApplications: false})}))
+    .filter(entry => entry.usable);
 }
 
 export async function openPack(item) {
@@ -20,7 +22,7 @@ export async function openPack(item) {
     ui.notifications.warn("No compatible charges are available in this actor’s inventory.");
     return false;
   }
-  const replacingSpent = discardablePack(pack) || needsReplacement;
+  const replacingSpent = discardablePack(pack, item) || needsReplacement;
   const action = pack ? "Switch charge" : replacingSpent ? "Replace charge" : "Load charge";
   const id = await DialogV2.wait({
     window: {title: item.name + " · " + action}, classes: ["standard-form", "better-combat-ammo-window", "better-combat-supply-window"], position: {width: 410},
@@ -95,9 +97,9 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _prepareContext() {
     const data = equipmentData(this.item);
-    const {pack, active} = powerState(this.item);
+    const {pack, active, expiresAt} = powerState(this.item);
     this.packId = pack?.id ?? null;
-    this.replacingSpent = discardablePack(pack) || data.needsReplacement;
+    this.replacingSpent = discardablePack(pack, this.item) || data.needsReplacement;
     const info = loadedChargeInfo(this.item);
     this.reserveDeadlines = [];
     this.reserveIds = new Set();
@@ -112,9 +114,9 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
     }));
     const reserve = compatibleSupplies(this.item, "pack");
     this.reserveIds = new Set(reserve.map(source => source.id));
-    this.reserveDeadlines = reserve.map(source => supplyData(source).expiresAt).filter(Number.isFinite);
     const choices = reserve.flatMap(source => {
-      const {charge, profile, quantity, usable} = chargeSupply(source, {includeApplications: false});
+      const {charge, profile, quantity, usable, effectiveExpiry} = chargeSupply(source, {host: this.item, includeApplications: false});
+      if (Number.isFinite(effectiveExpiry)) this.reserveDeadlines.push(effectiveExpiry);
       if (!usable) return [];
       return [{id: source.id, label: source.name + (profile.capacity ? ` · ${charge}/${profile.capacity} charges` : "")
         + (quantity > 1 ? ` · ×${quantity}` : ""),
@@ -125,14 +127,14 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
     const selected = choices.find(choice => choice.id === this.selectedCharge) ?? choices[0];
     if (selected) selected.selected = true;
     const minutes = Math.ceil(info.timeLeft / 60);
-    this.expiresAt = pack?.expiresAt;
+    this.expiresAt = info.charging ? pack.readyAt : expiresAt;
     this.remainingMinutes = minutes;
     return {...info, actions, hasPack: !!pack, minutes, choices, preview: selected?.preview,
       canPick: choices.length > 1, canLoad: !!selected?.id, canSwitch,
       loadLabel: this.replacingSpent ? "Replace charge" : "Load charge",
       description: await supplyDescription(this.item, info.description),
-      canRecharge: pack && !pack.burned && !pack.profile.expendable && pack.profile.capacity &&
-        (info.status === "Expired" || pack.charge < pack.profile.capacity)};
+      canRecharge: pack && !info.charging && !pack.burned && !pack.profile.expendable && pack.profile.capacity &&
+        (chassisConfig(this.item) || info.status === "Expired" || pack.charge < pack.profile.capacity)};
   }
 
   async _onFirstRender(context, options) {
@@ -150,7 +152,8 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     this.hooks = ["createItem", "updateItem", "deleteItem"].map(event => [event, Hooks.on(event, item => {
       if (item.uuid === this.item.uuid && event === "deleteItem") return void this.close().catch(report);
-      if (item.uuid === this.item.uuid || item.actor?.uuid === this.item.actor?.uuid && (this.reserveIds.has(item.id) || supplyFits(this.item, item, "pack"))) refresh();
+      if (item.uuid === this.item.uuid || item.actor?.uuid === this.item.actor?.uuid
+        && (chassisMod(item)?.battery || this.reserveIds.has(item.id) || supplyFits(this.item, item, "pack"))) refresh();
     })]);
     for (const event of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) this.hooks.push([event, Hooks.on(event, effect => {
       const source = effect.parent;

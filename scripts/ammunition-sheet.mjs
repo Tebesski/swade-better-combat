@@ -1,5 +1,6 @@
 import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
-import {AMMUNITION_TYPE, ammoRangeBands, chargeExpired, isAmmunitionSupply, supplyData} from "./equipment.mjs";
+import {AMMUNITION_TYPE, ammoRangeBands, chargeExpired, isAmmunitionSupply, magazineShot, supplyData} from "./equipment.mjs";
+import {formatMagazineNames, magazineNames} from "./magazine-profile.mjs";
 import {ATTACHMENT_TYPE} from "./attachments.mjs";
 import {damageBands, supplyDamageOverride, validDamageFormula} from "./range-damage.mjs";
 
@@ -36,13 +37,15 @@ export function registerAmmunition() {
       const showBulk = game.modules.get("swade-grid-inventory")?.active
         && game.settings.get("swade-grid-inventory", "bulkEnabled") === true;
       const magazine = system.subtype === "magazine", power = system.subtype === "charge";
+      const shotName = magazine && system.charges.default?.value && magazineShot(this.item)?.name;
       return {...context, item: this.item, system, supply, showBulk, magazine, power, hasPool: magazine || power,
         damageBands: damageBands.map(band => ({band, label: band[0].toUpperCase() + band.slice(1), value: supply.rangeDamage?.[band]})),
         displayImg: this.item.img,
         expired: power && chargeExpired(supply),
         loose: !magazine && !power, charge: magazine || power ? system.charges.default ?? {value: 1, max: 1} : {value: 1, max: 1},
         raiseDice: [0, 4, 6, 8, 10, 12].map(value => ({value, label: value ? `d${value}` : "Inherit", selected: value === (supply.raiseDie ?? 0)})),
-        rollFlags: (supply.flags ?? []).join(", "),
+        rollFlags: (supply.flags ?? []).join(", "), forMagazines: formatMagazineNames(supply.forMagazines),
+        shotHeavyOn: supply.heavy === true, shotHeavyOff: supply.heavy === false, shotName,
         bulk: this.item.flags["swade-grid-inventory"]?.item?.bulk?.value ?? ""};
     }
 
@@ -51,8 +54,8 @@ export function registerAmmunition() {
       const select = this.element.querySelector('[name="system.subtype"]');
       const byRange = this.element.querySelector("[data-ammo-damage-toggle]");
       const update = () => {
-        const power = select.value === "charge";
-        this.element.querySelector("[data-charge-pool]").hidden = select.value === "loose";
+        const power = select.value === "charge", loose = select.value === "loose";
+        this.element.querySelector("[data-charge-pool]").hidden = loose;
         this.element.querySelector("[data-pool-name]").textContent = power ? "Charges" : "Rounds";
         for (const field of this.element.querySelectorAll("[data-power-only]")) field.hidden = !power;
         this.element.querySelector("[data-ammo-range]").hidden = power;
@@ -60,9 +63,12 @@ export function registerAmmunition() {
         this.element.querySelector("[data-ammo-damage-flat]").hidden = byRange.checked;
         this.element.querySelector("[data-ammo-damage-bands]").hidden = !byRange.checked;
         this.element.querySelector("[data-heavy-label]").textContent = power ? "Heavy Weapon / Armor" : "Heavy Weapon";
+        for (const field of this.element.querySelectorAll("[data-shot-only]")) field.hidden = !loose;
+        this.element.querySelector("[data-not-shot]").hidden = loose;
       };
       select.addEventListener("change", update);
       byRange.addEventListener("change", update);
+      update();
       const capacity = this.element.querySelector('[name="magazineCapacity"]');
       const rounds = this.element.querySelector('[name="magazineRounds"]');
       capacity.addEventListener("change", () => {
@@ -75,9 +81,16 @@ export function registerAmmunition() {
       const data = super._processFormData(event, form, formData);
       const supply = data.flags?.[MODULE_ID]?.supply;
       if (!supply) return data;
-      const power = data.system.subtype === "charge";
+      const power = data.system.subtype === "charge", loose = data.system.subtype === "loose";
+      const loaded = this.item.system.subtype === "magazine" && this.item.system.charges.default?.value
+        && magazineShot(this.item);
+      if (loaded && data.system.subtype !== "magazine")
+        throw new Error("Unload the Shot before changing the magazine’s format.");
       supply.kind = power ? "pack" : "ammo";
       supply.code = supplyData(this.item).code;
+      if (loose) supply.heavy = data.shotHeavy === "on" ? true : data.shotHeavy === "off" ? false : null;
+      delete data.shotHeavy;
+      supply.forMagazines = loose ? magazineNames(supply.forMagazines) : [];
       supply.damage = String(supply.damage ?? "").trim();
       supply.range = String(supply.range ?? "").trim();
       supply.damageOverride = String(supply.damageOverride ?? "").trim();
@@ -88,10 +101,12 @@ export function registerAmmunition() {
       if (supply.damage && !Roll.validate(`1${/^[+-]/.test(supply.damage) ? "" : "+"}${supply.damage}`))
         throw new Error("Enter a valid damage modifier.");
       if (supply.range && !ammoRangeBands(supply.range)) throw new Error("Enter three increasing range bands, such as 12/24/48.");
-      supply.rangeScale = [undefined, null, ""].includes(supply.rangeScale) ? 1 : Number(supply.rangeScale);
-      if (!Number.isFinite(supply.rangeScale) || supply.rangeScale <= 0) throw new Error("Enter a positive range multiplier.");
-      supply.damageDieSteps = Number(supply.damageDieSteps ?? 0);
-      if (!Number.isInteger(supply.damageDieSteps) || Math.abs(supply.damageDieSteps) > 4)
+      const optionalNumber = value => [undefined, null, ""].includes(value) ? null : Number(value);
+      supply.rangeScale = optionalNumber(supply.rangeScale) ?? (loose ? null : 1);
+      if (supply.rangeScale !== null && (!Number.isFinite(supply.rangeScale) || supply.rangeScale <= 0))
+        throw new Error("Enter a positive range multiplier.");
+      supply.damageDieSteps = optionalNumber(supply.damageDieSteps) ?? (loose ? null : 0);
+      if (supply.damageDieSteps !== null && (!Number.isInteger(supply.damageDieSteps) || Math.abs(supply.damageDieSteps) > 4))
         throw new Error("Enter a whole number from −4 to 4 for damage die steps.");
       supply.flags = [...new Set(String(supply.flags ?? "").split(/[,\n]/).map(flag => flag.trim().toLowerCase()).filter(Boolean))];
       const bulk = data.flags["swade-grid-inventory"]?.item?.bulk;
@@ -105,6 +120,8 @@ export function registerAmmunition() {
         if (!Number.isSafeInteger(rounds) || !Number.isSafeInteger(max) || rounds < 0 || max < 1 || (rounds > max && max >= previous))
           throw new Error(`${power ? "Charges" : "Rounds"} must be between zero and capacity.`);
         const value = Math.min(rounds, max);
+        if (!value && data.system.subtype === "magazine" && this.item.getFlag(MODULE_ID, "magazineShot"))
+          data.flags[MODULE_ID].magazineShot = foundry.data.operators.ForcedDeletion.create();
         const charges = this.item.toObject().system.charges.charges;
         const rechargeType = power && !supply.expendable ? "manual" : "finite";
         data.system.charges = {hasCharges: true, charges: [{...charges[0], value, max, rechargeType}, ...charges.slice(1)]};

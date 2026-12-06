@@ -6,8 +6,11 @@ const macroQuery = MODULE_ID + ".poweredMacro";
 const powersId = "swade-better-templates";
 const fired = new Set();
 const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
-const actorToken = actor => actor?.token ?? actor?.getActiveTokens?.(false, true)?.find(token => token.object?.controlled)
-  ?? actor?.getActiveTokens?.(false, true)?.[0];
+function actorToken(actor) {
+  if (actor?.token) return actor.token;
+  const tokens = actor?.getActiveTokens?.(false, true) ?? [];
+  return tokens.find(token => token.object?.controlled) ?? tokens[0];
+}
 const resolve = uuid => uuid && foundry.utils.fromUuidSync(uuid);
 const effectsAPI = () => game.modules.get("swade-better-effects")?.api;
 
@@ -73,7 +76,8 @@ async function postPower(power, item, source, whisper) {
   const description = await foundry.applications.ux.TextEditor.implementation.enrichHTML(power.system.description ?? "",
     {relativeTo: power, secrets: false});
   const templates = game.modules.get(powersId)?.api;
-  const placement = templates?.readCastAutomation(power).shapes.length ? '<button type="button" data-bc-place-power>Place template</button>' : "";
+  const placement = templates?.placeTemplate && templates.readCastAutomation?.(power)?.shapes?.length
+    ? '<button type="button" data-bc-place-power>Place template</button>' : "";
   const content = '<article class="better-combat-activated-power"><p><strong>' + power.toAnchor().outerHTML + "</strong></p>"
     + description + placement + "</article>";
   return output({content, speaker: speaker(actor, source), whisper,
@@ -84,7 +88,7 @@ async function requestRoll(behavior, actor, token, name, whisper) {
   if (!actor || !behavior.trait?.trim()) return;
   const trait = behavior.trait.trim(), tn = Number(behavior.tn) || 4;
   const effects = effectsAPI();
-  if (effects?.postApplicationRequest)
+  if (effects?.postApplicationRequest && effects.buildRollRequest)
     return effects.postApplicationRequest(effects.buildRollRequest({trait, tn}), {actor, token, name, whisper});
   return output({speaker: {alias: name}, whisper,
     content: "<p>" + escape(actor.name) + ' · <button type="button" data-bc-roll-request>' + escape(trait) + " · TN " + tn + "</button></p>",
@@ -186,11 +190,11 @@ export function installPoweredOutcomes() {
     const place = html.querySelector("[data-bc-place-power]");
     if (activation && place) {
       const actor = resolve(activation.actorUuid);
-      if (!actor?.isOwner) place.remove();
+      const templates = game.modules.get(powersId)?.api;
+      if (!actor?.isOwner || !templates?.placeTemplate) place.remove();
       else place.addEventListener("click", () => {
-        const templates = game.modules.get(powersId)?.api;
         const source = activation.tokenUuid ? resolve(activation.tokenUuid) : actorToken(actor);
-        void templates?.placeTemplate(activation.itemUuid, null, {source, chatMessageId: message.id}).catch(report);
+        void Promise.resolve().then(() => templates.placeTemplate(activation.itemUuid, null, {source, chatMessageId: message.id})).catch(report);
       });
     }
     const request = message.getFlag(MODULE_ID, "poweredRequest");

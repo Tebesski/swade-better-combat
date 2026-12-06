@@ -2,8 +2,8 @@ import {MODULE_ID, attackSkill, calledShotFor, isOffensive, report, tokensFor, w
 import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, powerState, shotgunDamage, spendPower, spendPoweredRoll, usesBetterCombatAmmo, weaponRangeInput, withItemAction} from "./equipment.mjs";
 import {parseTargetRange, rangeValues} from "./targeting-range.mjs";
 import {hasTheDrop, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
-import {playAttackSound, playWeaponSound} from "./weapon-sfx.mjs";
-import {attachmentModifiers, isAttachmentToggle, mountParent, requiresTwoHands} from "./attachments.mjs";
+import {playAttackSound, playWeaponSound, prepareAttackSound} from "./weapon-sfx.mjs";
+import {attachmentModifiers, isAttachmentToggle, mountParent} from "./attachments.mjs";
 import {toggleAttachment} from "./attachment-toggle.mjs";
 import {isGearToggle, toggleGear} from "./gear-toggle.mjs";
 import {illuminationRelief, usesAutomaticIllumination} from "./illumination.mjs";
@@ -19,12 +19,15 @@ import {t} from "./i18n.mjs";
 import {adjustRecoil, withRecoil} from "./recoil.mjs";
 import {measuredRangeBand, rangedDamageFormula} from "./range-damage.mjs";
 import {defenderWeaponCount, isArmedForMelee, wieldsTwoMeleeWeapons} from "./melee-advantages.mjs";
+import {exposeRangedAttacker, hasCombatEdge, weaponPosition} from "./combat-positions.mjs";
+import {assignedSkillDice, attackDice, replacedSkillDie} from "./bystanders.mjs";
 
 const sources = new WeakMap();
 const defaultsByItem = new WeakMap();
 const checkingTargets = new WeakSet();
 const openRolls = new WeakSet();
 const openDamageRolls = new WeakSet();
+const autoDamageBaseTerms = new WeakMap();
 
 // A vehicle's authorized crew may roll on their own client. Its owner commits
 // the inventory change using the same loaded batches and charge rules as a native attack.
@@ -80,7 +83,7 @@ function attackKind(item, skill, action) {
   if (item.type === "power") return "ranged";
   const trait = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
   const kind = attackSkill(skill) ?? attackSkill({name: trait});
-  return item.system.isMelee && (!item.system.isRanged || kind === "fighting") ? "melee" : "ranged";
+  return (item.system.isMelee && !item.system.isRanged) || kind === "fighting" ? "melee" : "ranged";
 }
 
 function usesTouchAttack(item, action, options) {
@@ -168,6 +171,10 @@ function meleeAdvantages(actor, item, selectedTargets, modifiers) {
 
 function captureTrait(actor, skill, roll, modifiers, options) {
   adjustRecoil(modifiers, options.betterCombatRecoil);
+  if (options.betterCombatIgnoreImprovised) {
+    for (let i = modifiers.length - 1; i >= 0; i--) if (/improvised/i.test(modifiers[i].label) && Number(modifiers[i].value) < 0)
+      modifiers.splice(i, 1);
+  }
   const item = options.item;
   const defaults = item && defaultsByItem.get(item);
   if (defaults) defaultsByItem.delete(item);
@@ -196,7 +203,8 @@ function captureTrait(actor, skill, roll, modifiers, options) {
   const sourceTokenUuid = (defaults?.source ?? actor.token ?? activeTokens?.find(token => token.object?.controlled) ?? activeTokens?.[0])?.uuid;
   const kind = rawFighting ? "melee" : offense ? attackKind(item, skill, action) : null;
   const trait = item?.system.actions?.additional?.[action]?.override || item?.system.actions?.trait;
-  const skillId = attackSkill(skill) ?? (skill?.system?.swid === "unskilled-attempt" ? attackSkill({name: trait}) : undefined);
+  const skillId = attackSkill(skill, {includeAthletics: true})
+    ?? (skill?.system?.swid === "unskilled-attempt" ? attackSkill({name: trait}, {includeAthletics: true}) : undefined);
   const advantages = kind === "melee" && skillId === "fighting" && selectedTargets.length && !options.sbeRequest
     && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance && !options.sbeLingeringSource
     && !["support", "test"].some(flag => options.effectFlags?.includes(flag))
@@ -214,7 +222,9 @@ function captureTrait(actor, skill, roll, modifiers, options) {
   const defaultMods = defaults ? new Set([...defaults.additional, ...Object.values(defaults.best)]) : null;
   const native = defaultMods ? modifiers.filter(mod => defaultMods.has(mod)) : [];
   sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, item, action, kind, profiles, defaults, native,
-    selectedTargets: kind ? selectedTargets : [], sourceTokenUuid, fighting: skillId === "fighting", advantages,
+    sound: kind && item?.type === "weapon" ? prepareAttackSound(item, action, options.rof, kind) : undefined,
+    selectedTargets: kind ? selectedTargets : [], sourceTokenUuid, fighting: skillId === "fighting", skillId, advantages,
+    vulnerable: options.betterCombatVulnerable,
     ranges: kind === "ranged" ? attackRange(item, action) : null,
     shotgun: kind === "ranged" ? shotgunDamage(item) : null,
     touchAttack: usesTouchAttack(item, action, options),
@@ -248,6 +258,9 @@ function targetNumbers(source, roll, maneuvers) {
       checkingTargets.add(item);
       try { current = game.swade.util.getDefaultAttackModifiers(defaults.source, token, item, defaults.ranged, defaults.melee); }
       finally { checkingTargets.delete(item); }
+      const mountedHeight = game.modules?.get("swade-better-mounts")?.api?.mountedMeleeModifier?.(
+        defaults.source, token, item, defaults.ranged, defaults.melee);
+      if (mountedHeight) current.additionalMods.push(mountedHeight);
       if (defaults.range) replaceAmmoRangeModifier(defaults.source, token, defaults.range, current.additionalMods, undefined, defaults.penalties);
       // Automatic illumination already accounts for all targets in the shared roll.
       const best = Object.entries(current.bestNonStackingMods)
@@ -270,22 +283,60 @@ function targetNumbers(source, roll, maneuvers) {
   });
 }
 
+export function attackRollShots(message, data = message.getFlag?.(MODULE_ID, "attack"), {skillIndices = false} = {}) {
+  const roll = message.significantRoll;
+  if (!Number.isFinite(roll?.total)) return () => [];
+  const pool = roll.terms?.[0];
+  const bonus = roll.total - (pool?.rolls ? pool.total : roll.total) + rollAdjustment(message);
+  const entries = pool?.rolls?.map((die, shot) => ({total: die.total, shot}))
+    .filter(({shot}) => pool.results[shot]?.active && !pool.results[shot]?.discarded) ?? [{total: roll.total, shot: 0}];
+  const groupByTarget = data?.targets?.length && (data.targets.some(target => target.skillDice)
+    || data.kind === "ranged" && data.rof > 1 && data.targets.length > 1);
+  const dice = (skillIndices || groupByTarget) && pool?.rolls?.every(child => Array.isArray(child.dice)) ? attackDice(roll) : [];
+  const replaced = replacedSkillDie(roll, dice);
+  const skillShot = shot => dice[shot]?.wild && replaced >= 0 ? replaced : shot;
+  let grouped;
+  if (groupByTarget) {
+    const bySkill = new Map(entries.map(entry => [skillShot(entry.shot), entry]));
+    grouped = new Map([...assignedSkillDice(data, dice)].map(([uuid, indices]) =>
+      [uuid, indices.map(index => bySkill.get(index)).filter(Boolean).sort((a, b) => a.shot - b.shot)]));
+  }
+  return (target, adjustment = 0, tn = target?.tn ?? 4, critical = roll.isCritfail) => {
+    const shots = grouped?.get(target?.uuid) ?? entries;
+    return shots.map(({total, shot}) => {
+      const margin = total + bonus + adjustment - tn;
+      const raises = critical ? 0 : Math.max(0, Math.floor(margin / 4));
+      return {shot, skillShot: skillShot(shot), hit: !critical && margin >= 0, raise: raises > 0, raises};
+    });
+  };
+}
+
+export function attackHitEvaluator(message, data) {
+  const roll = message.significantRoll;
+  const critical = message.isCritfail ?? roll?.isCritfail;
+  const shotsFor = attackRollShots(message, data, {skillIndices: true});
+  return (row, adjustment = 0, tn = row?.tn) => {
+    if (row?.accidentalHits?.length)
+      return row.accidentalHits.map(shot => ({shot, skillShot: shot, hit: true, raise: false}));
+    if (!Number.isFinite(tn) || critical) return [];
+    return shotsFor(row, adjustment, tn, false).filter(shot => shot.hit);
+  };
+}
+
 export function attackOutcome(message, token, adjustment = 0, targetNumber) {
   const data = message.getFlag?.(MODULE_ID, "attack");
+  const target = data?.targets?.find(target => target.uuid === token.uuid);
+  const accidental = target?.accidentalHits;
+  if (accidental?.length) return {hit: true, raise: false, shots: accidental.map(shot => ({shot, hit: true, raise: false}))};
   if (data?.suppression) {
     const result = message.getFlag(MODULE_ID, "suppression");
     const hit = !!result?.selected?.includes(token.uuid);
     return {hit, raise: false, shots: hit ? [{shot: 0, hit, raise: false}] : []};
   }
-  const tn = targetNumber ?? data?.targets?.find(target => target.uuid === token.uuid)?.tn;
-  const roll = message.significantRoll;
-  if (!Number.isFinite(tn) || !Number.isFinite(roll?.total)) return null;
-  const pool = roll.terms[0];
-  const bonus = roll.total - (pool?.rolls ? pool.total : roll.total) + rollAdjustment(message) + adjustment;
-  const entries = pool?.rolls?.map((die, shot) => ({total: die.total, shot}))
-    .filter(({shot}) => pool.results[shot]?.active && !pool.results[shot]?.discarded) ?? [{total: roll.total, shot: 0}];
-  const shots = !roll.isCritfail ? entries.map(({total, shot}) => ({shot, hit: total + bonus >= tn,
-    raise: total + bonus >= tn + 4})).filter(entry => entry.hit) : [];
+  const tn = targetNumber ?? target?.tn;
+  if (!Number.isFinite(tn) || !Number.isFinite(message.significantRoll?.total)) return null;
+  const shots = attackHitEvaluator(message, data)(target, adjustment, tn)
+    .map(({shot, hit, raise}) => ({shot, hit, raise}));
   return {hit: shots.length > 0, raise: shots.some(shot => shot.raise), shots};
 }
 
@@ -293,14 +344,16 @@ export function successfulAttack(attack, roll, data = {}) {
   const message = {significantRoll: roll, flags: data.flags, speaker: data.speaker,
     getFlag: (module, key) => module === MODULE_ID && key === "attack" ? attack : data.flags?.[module]?.[key]};
   const called = calledShotFor(message);
-  if (Number.isFinite(called?.targetNumber)) return !!attackOutcome(message, {uuid: called.tokenUuid}, 0, called.targetNumber)?.hit;
-  if (!attack.targets?.length) return !!attackOutcome(message, {}, 0, roll.targetNumber ?? 4)?.hit;
+  const hitsFor = attackHitEvaluator(message, attack);
+  if (Number.isFinite(called?.targetNumber))
+    return hitsFor(attack.targets?.find(row => row.uuid === called.tokenUuid), 0, called.targetNumber).length > 0;
+  if (!attack.targets?.length) return hitsFor(undefined, 0, roll.targetNumber ?? 4).length > 0;
   const effects = game.modules?.get("swade-better-effects")?.api;
   const context = effects?.getRollContext?.(message);
-  return attack.targets.some(({uuid, tn}) => {
-    const token = context && resolve(uuid);
+  return attack.targets.some(row => {
+    const token = context && context.traitTargetUuid !== row.uuid && effects.traitAdjustment && resolve(row.uuid);
     const adjustment = token ? effects.traitAdjustment(context, token).value - (context.traitApplied ?? 0) : 0;
-    return attackOutcome(message, {uuid}, adjustment, tn)?.hit;
+    return hitsFor(row, adjustment).length > 0;
   });
 }
 
@@ -365,11 +418,16 @@ export function installAttacks(openReload) {
         ui.notifications.warn(`${host.name} must be equipped to use ${item.name}.`);
         return null;
       }
-      if (kind && item.type === "weapon" && item.actor && requiresTwoHands(item)
-        && held !== CONFIG.SWADE.CONST.EQUIP_STATE.TWO_HANDS) {
-        ui.notifications.warn(`${item.name} must be held in both hands.`);
+      const {blocked, penalty, vulnerable} = weaponPosition(item, this, kind, Array.from(game.user.targets ?? [], target => target.document));
+      if (blocked) {
+        ui.notifications.warn(`${item.name} cannot be fired at an adjacent target.`);
         return null;
       }
+      const ignoreImprovised = item.type === "weapon" && item.system.isRanged && kind === "melee"
+        && hasCombatEdge(this, "close-quarters-combat");
+      if (penalty || vulnerable || ignoreImprovised) options = {...options, betterCombatVulnerable: vulnerable,
+        betterCombatIgnoreImprovised: ignoreImprovised, additionalMods: [...options.additionalMods ?? [],
+          ...(penalty ? [{label: "Oversized Weapon", value: penalty}] : [])]};
       if (!usesBetterCombatAmmo(item) && !data.powered) return withItemAction(item, action, () => original(trait, options, ...args));
       const includeAmmo = attackUsesAmmo(item, kind);
       const rounds = includeAmmo ? ammoCost(item, action, kind === "ranged" ? options.rof : 1) : 0;
@@ -404,7 +462,7 @@ export function installAttacks(openReload) {
     if (!source && !saved) return original(data, options);
     const maneuvers = source && selectedManeuvers(this, source.kind === "melee");
     const attack = source ? {id: source.id, itemUuid: source.item?.uuid, action: source.action, kind: source.kind, profiles: source.profiles,
-      ranges: source.ranges, shotgun: source.shotgun,
+      ranges: source.ranges, shotgun: source.shotgun, skillId: source.skillId, rof: source.rof,
       fighting: source.fighting, sourceTokenUuid: source.sourceTokenUuid, reactionOnly: source.reactionOnly, touchAttack: source.touchAttack,
       targets: targetNumbers(source, this, maneuvers), maneuvers,
       rounds: source.rounds, ammoCode: source.ammoCode, ammoVariant: source.ammoVariant, packId: source.packId, powerCost: source.powerCost,
@@ -419,9 +477,10 @@ export function installAttacks(openReload) {
       attack.stunOnHit ??= attack.stunCharge;
       attack.stunCharge = attack.powerPaidOnHit && attack.stunOnHit;
     }
+    if (!this.rerollMode && source?.kind && item?.actor && item.isOwner && item.type === "weapon")
+      void playAttackSound(item, source.action, source.rof, source.kind, source.sound);
     const message = await original(payload(), options);
-    if (message && !this.rerollMode && source?.kind && item?.actor && item.isOwner && item.type === "weapon")
-      void playAttackSound(item, source.action, source.rof, source.kind);
+    if (message && source?.vulnerable && !this.rerollMode) await exposeRangedAttacker(source.actor).catch(report);
     if (message && source?.actor.isOwner && attack.maneuvers.includes("wildAttack") && !source.actor.statuses.has("wild-attack")) {
       await source.actor.toggleStatusEffect("vulnerable", {active: true});
     }
@@ -462,9 +521,10 @@ export function installAttacks(openReload) {
       configured.additionalMods = [...configured.additionalMods ?? [], {label: bonusDamageLabel(), value: raiseFormula}];
     const shot = options["swade-better-called-shots"];
     if (shot?.raisedAttack) configured["swade-better-called-shots"] = {...shot, raiseFormula};
-    const spends = !options.suppressChat && (!linked?.powerApplied || expected.actionCost)
+    const committing = !options.suppressChat || options.betterCombatAutoDamage;
+    const spends = committing && (!linked?.powerApplied || expected.actionCost)
       && (expected.cost || expected.rules && expected.burnout) && expected.available && this.actor && this.isOwner;
-    const guard = !options.suppressChat && !spends && (expected.rules?.length
+    const guard = committing && !spends && (expected.rules?.length
       || expected.required && (!linked || !linked.powerPaidOnHit && !linked.powerCost && !linked.powerApplied));
     const stunCharge = !!linked?.stunCharge || !expected.rules && !!spends && stunChargeArmed(this, equipmentData(this), expected);
     if (spends && openDamageRolls.has(this)) {
@@ -486,6 +546,12 @@ export function installAttacks(openReload) {
         attackId: linked?.id ?? options.betterCombatAttackId, sourceTokenUuid: linked?.sourceTokenUuid,
         flags: configured.effectFlags, stunCharge, powerRules: expected.rules,
         targets: options.betterCombatTargets ?? linked?.targets}, betterCombatSpendPower: spend});
+      if (roll && options.betterCombatAutoDamage) {
+        const globalAP = (this.actor?.system.stats?.globalMods?.ap ?? []).reduce((total, mod) => total + Number(mod.value), 0);
+        roll.ap = Math.max(0, Number(configured.ap ?? this.system.ap ?? 0) + globalAP);
+        roll.isHeavyWeapon = !!(this.system.isHeavyWeapon || configured.isHeavyWeapon);
+        await roll.evaluate({allowInteractive: false});
+      }
       if (roll) await spend?.(roll);
       return roll;
     } finally { if (spends) openDamageRolls.delete(this); }
@@ -494,14 +560,36 @@ export function installAttacks(openReload) {
     const damage = options.betterCombatDamage;
     if (!damage || !roll.terms[0]) return;
     roll.terms[0].options[MODULE_ID] = {damage};
+    const directDamage = options.betterCombatAutoDamage && !options.sbeInlineTargetUuid;
     if (options.betterCombatSpendPower) damagePowerUses.set(roll.terms[0], options.betterCombatSpendPower);
     if (options.sbeInlineTargetUuid || options["swade-better-called-shots"] || !damage.targets?.length) return;
     const current = game.user.targets.first()?.document;
     const target = resolve(damage.targets[0].uuid);
-    if (!target || current?.uuid === target.uuid) return;
-    const replaced = new Set(current?.actor?.system.stats?.globalMods.targetDamage ?? []);
-    for (let index = modifiers.length - 1; index >= 0; index--) if (replaced.has(modifiers[index])) modifiers.splice(index, 1);
-    modifiers.push(...target.actor.system.stats?.globalMods.targetDamage ?? []);
+    if (target && current?.uuid !== target.uuid) {
+      const replaced = new Set(current?.actor?.system.stats?.globalMods.targetDamage ?? []);
+      for (let index = modifiers.length - 1; index >= 0; index--) if (replaced.has(modifiers[index])) modifiers.splice(index, 1);
+      modifiers.push(...target.actor.system.stats?.globalMods.targetDamage ?? []);
+    }
+    if (directDamage) {
+      autoDamageBaseTerms.set(roll.terms[0], roll.terms.length);
+      for (let index = modifiers.length - 1; index >= 0; index--) {
+        const mod = modifiers[index];
+        const value = String(mod.value ?? "").trim();
+        if (!value || mod.ignore) modifiers.splice(index, 1);
+        else if (!/^[-+@]/.test(value)) modifiers[index] = {...mod, value: "+" + value};
+      }
+    }
+  });
+  wrapMethod(CONFIG.Dice.DamageRoll, "fromTerms", function (original, terms, ...args) {
+    const offset = autoDamageBaseTerms.get(terms[0]);
+    const first = terms[offset];
+    const {OperatorTerm, NumericTerm} = foundry.dice.terms;
+    if (first && !(first instanceof OperatorTerm)) {
+      const negative = first instanceof NumericTerm && first.number < 0;
+      const term = negative ? new NumericTerm({number: -first.number, options: first.options}) : first;
+      terms = [...terms.slice(0, offset), new OperatorTerm({operator: negative ? "-" : "+"}), term, ...terms.slice(offset + 1)];
+    }
+    return original(terms, ...args);
   });
   wrapMethod(CONFIG.Dice.DamageRoll.prototype, "toMessage", async function (original, data = {}, options = {}) {
     if (options.create !== false && !this.rerollMode) await damagePowerUses.get(this.terms[0])?.(this);
@@ -641,6 +729,8 @@ export function renderAttack(message, html) {
   section.className = "better-combat-targets";
   const item = attackSource(message);
   const targetData = new Map(attack.targets?.map(target => [target.uuid, target]));
+  const hitsFor = attackHitEvaluator(message, attack);
+  const applied = new Set(message.flags?.[MODULE_ID]?.automaticDamage?.map(result => `${result.uuid}:${result.shot}`));
   const byRange = attack.kind === "ranged" && (attack.shotgun
     || attack.profiles?.some(profile => profile.kind === "ammo" && typeof profile.damageOverride === "object"));
   const rangeActions = byRange ? new Map() : null;
@@ -649,12 +739,13 @@ export function renderAttack(message, html) {
     .filter(([action]) => byRange || attackDamageOptions(message, {action, item, token: tokens[0]})) : [];
   for (const token of tokens) {
     if (token.hidden && !game.user.isGM && !token.isOwner) continue;
-    const {tn, band} = targetData.get(token.uuid) ?? {};
-    const outcome = (attack.suppression || Number.isFinite(tn)) && attackOutcome(message, token, 0, tn);
-    if (!outcome) continue;
+    const target = targetData.get(token.uuid);
+    if (!Number.isFinite(target?.tn) && !target?.accidentalHits?.length) continue;
+    const {band} = target;
+    const hits = hitsFor(target);
     const row = document.createElement("div");
-    row.textContent = `${token.name} · ${outcome.raise ? "Raise" : outcome.hit ? "Hit" : "Miss"}`;
-    const shots = outcome.hit ? outcome.shots : [{raise: false}];
+    row.textContent = `${token.name} · ${hits.some(shot => shot.raise) ? "Raise" : hits.length ? "Hit" : "Miss"}`;
+    const shots = hits.length ? hits.filter(shot => !applied.has(`${token.uuid}:${shot.shot}`)) : [{raise: false}];
     let available = actions;
     if (rangeActions) {
       const key = band ?? token.uuid;
@@ -665,7 +756,7 @@ export function renderAttack(message, html) {
       for (const shot of shots) {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = outcome.shots.length > 1 ? `${label} · Hit ${shot.shot + 1}` : label;
+        button.textContent = hits.length > 1 ? `${label} · Hit ${shot.shot + 1}` : label;
         button.addEventListener("click", async () => {
           button.disabled = true;
           try { await rollAttackDamage(message, {token, action, raise: shot.raise}); }

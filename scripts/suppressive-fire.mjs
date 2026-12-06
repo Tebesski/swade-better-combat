@@ -125,6 +125,8 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
     const targets = scene.tokens.filter(token => token !== source && canSee(token) && token.testInsideRegion(region))
       .sort((a, b) => a.name.localeCompare(b.name));
     if (!targets.length) return warn("The template contains no visible targets.");
+    const position = weaponPosition(item, actor, "ranged", targets, source);
+    if (position.blocked) return warn(`${item.name} cannot be fired at an adjacent target.`);
     if (!available(item, cost)) return warn("The weapon’s ammunition changed before Suppressive Fire.");
     const power = powerState(item, action, "attack");
     if (!power.allowed) return warn("The weapon needs a usable charge.");
@@ -144,6 +146,7 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
     const boost = poweredRollChanges(power.rules);
     const original = [...game.user.targets].map(token => token.id);
     const bonuses = profiles.filter(profile => profile.attack).map(profile => ({label: profile.name, value: profile.attack}));
+    if (position.penalty) bonuses.push({label: "Oversized Weapon", value: position.penalty});
     const flags = ["suppressive-fire", ...profiles.flatMap(profile => profile.flags), ...boost.flags];
     const results = [];
     let selection = original, firstRoll, burnoutRoll;
@@ -166,7 +169,8 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
         const naturalOne = firstTraitDieIsOne(roll);
         if (attack.burnout && !burnoutRoll && naturalOne) burnoutRoll = roll;
         results.push({uuid: target.uuid, name: target.name, band, total: roll.total, formula: roll.formula,
-          outcome: suppressionOutcome(roll.total, roll.isCritfail), ...(naturalOne && {naturalOne})});
+          outcome: suppressionOutcome(roll.total, roll.isCritfail), ...(naturalOne && {naturalOne}),
+          ...(roll.terms[0]?.options?.["swade-better-effects"]?.roll && {flags: roll.terms[0].options["swade-better-effects"].roll})});
       }
     } finally {
       if (canvas.scene === scene && selection !== original && sameTargets(selection))
@@ -179,13 +183,14 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
     if (!attack.rounds && !available(item, cost)) return warn("The weapon ran out of ammunition.");
     attack.burnedOut = await commitAttack(item, attack, burnoutRoll ?? firstRoll, {hit: raises.length > 0}) ?? null;
     if (!attack.rounds) await item.consume(cost);
-    combatActionTaken(actor);
-    void playWeaponSound(item, "suppressiveFire", mode.rof > 1 ? `rof.${action}` : "attack");
+    combatActionTaken(actor, {item, chatMessage: true});
+    void playWeaponSound(item, "suppressiveFire", mode.rof > 1 ? `rof.${action}` : "attack", mode.rof, {broadcast: true});
     const message = await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor, token: source}),
       content: `<h3>${title}</h3><p>${e(item.name)} · RoF ${mode.rof} · ${cost} rounds</p>`,
       flags: {[MODULE_ID]: {attack, suppression: {results, selected, rof: mode.rof}}}},
     {messageMode: visibility});
     if (message) {
+      if (position.vulnerable) await exposeRangedAttacker(actor).catch(report);
       const gm = game.users.activeGM;
       if (game.user.isGM || !gm) await applyDistracted(message);
       else await gm.query(query, {messageId: message.id}).catch(report);
@@ -256,6 +261,7 @@ export function installSuppression() {
     const item = itemUuid && foundry.utils.fromUuidSync(itemUuid);
     const hits = new Set(data.selected);
     const api = effects();
+    const applied = new Map(message.flags?.[MODULE_ID]?.automaticDamage?.map(result => [result.uuid, result]));
     for (const row of data.results) {
       const token = foundry.utils.fromUuidSync(row.uuid);
       if (!game.user.isGM && (!token || token.hidden)) continue;
@@ -267,7 +273,12 @@ export function installSuppression() {
       text.textContent = `${row.name} · ${row.total} · ${hit ? "Hit + Distracted" : row.outcome === "miss" ? "Miss" : row.outcome === "raise" && data.selected === null ? "Raise · Distracted" : "Distracted"}`;
       text.title = row.formula;
       line.append(text);
-      if (saved ? game.user.isGM : hit && item?.isOwner && token) {
+      const automatic = applied.get(row.uuid);
+      if (automatic) {
+        const damage = document.createElement("strong");
+        damage.textContent = `Damage ${automatic.total}`;
+        line.append(damage);
+      } else if (saved ? game.user.isGM : hit && item?.isOwner && token) {
         const damage = document.createElement("button");
         damage.type = "button";
         damage.textContent = saved ? `Resolve ${saved.significantRoll.total}` : "Roll damage";
@@ -292,3 +303,4 @@ export function installSuppression() {
     (root.querySelector(".message-content") ?? root).append(sheet);
   });
 }
+import {exposeRangedAttacker, weaponPosition} from "./combat-positions.mjs";

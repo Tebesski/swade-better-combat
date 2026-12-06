@@ -26,6 +26,7 @@
       <div class="better-combat-magazine-fields" data-charge-pool {{#unless hasPool}}hidden{{/unless}}>
         <label class="form-group"><span data-pool-name>{{#if power}}Charges{{else}}Rounds{{/if}}</span><input name="magazineRounds" type="number" min="0" step="1" value="{{charge.value}}"></label>
         <label class="form-group"><span>Capacity</span><input name="magazineCapacity" type="number" min="1" step="1" value="{{charge.max}}"></label>
+        {{#if shotName}}<p class="hint">Loaded Shot · {{shotName}}</p>{{/if}}
       </div>
       <div class="better-combat-magazine-fields" data-power-only {{#unless power}}hidden{{/unless}}>
         <label class="form-group"><span>Duration (in-game hours)</span><input name="flags.swade-better-combat.supply.durationHours" type="number" min="0" step="any" value="{{supply.durationHours}}" placeholder="0 = no expiry"></label>
@@ -37,7 +38,10 @@
       <label class="form-group"><span>Attack modifier</span><input name="flags.swade-better-combat.supply.attack" type="number" value="{{supply.attack}}"></label>
       <label class="form-group"><span>Damage modifier</span><input type="text" name="flags.swade-better-combat.supply.damage" value="{{supply.damage}}" placeholder="+1d6"></label>
       <label class="form-group"><span>AP modifier</span><input name="flags.swade-better-combat.supply.ap" type="number" value="{{supply.ap}}"></label>
-      <label class="form-group"><span data-heavy-label>Heavy Weapon{{#if power}} / Armor{{/if}}</span><input name="flags.swade-better-combat.supply.heavy" type="checkbox" {{checked supply.heavy}}></label>
+      <label class="form-group" data-not-shot {{#if loose}}hidden{{/if}}><span data-heavy-label>Heavy Weapon{{#if power}} / Armor{{/if}}</span><input name="flags.swade-better-combat.supply.heavy" type="checkbox" {{checked supply.heavy}}></label>
+      <label class="form-group" data-shot-only {{#unless loose}}hidden{{/unless}}><span>Heavy Weapon</span>
+        <select name="shotHeavy"><option value="">Inherit</option><option value="on" {{#if shotHeavyOn}}selected{{/if}}>Yes</option><option value="off" {{#if shotHeavyOff}}selected{{/if}}>No</option></select>
+      </label>
       <div class="better-combat-magazine-fields" data-power-only {{#unless power}}hidden{{/unless}}>
         <label class="form-group"><span>Armor bonus</span><input name="flags.swade-better-combat.supply.armor" type="number" value="{{supply.armor}}"></label>
         <label class="form-group"><span>Toughness bonus</span><input name="flags.swade-better-combat.supply.toughness" type="number" value="{{supply.toughness}}"></label>
@@ -63,6 +67,10 @@
         {{/each}}
       </div>
     </div>
+    <label class="form-group stacked" data-shot-only {{#unless loose}}hidden{{/unless}}><span>For magazines</span>
+      <input type="text" name="flags.swade-better-combat.supply.forMagazines" value="{{forMagazines}}" placeholder="Write * to enable it to be loaded anywhere">
+      <span class="hint">Separate exact magazine names with commas.</span>
+    </label>
     <label class="form-group"><span>Roll flags</span><input type="text" name="flags.swade-better-combat.supply.flags" value="{{rollFlags}}" placeholder="incendiary, tracer"></label>
     <label class="better-combat-ammo-note-field"><span>Attack note</span><textarea name="flags.swade-better-combat.supply.attackNote" rows="2">{{supply.attackNote}}</textarea></label>
     <label class="better-combat-ammo-note-field"><span>Damage note</span><textarea name="flags.swade-better-combat.supply.damageNote" rows="2">{{supply.damageNote}}</textarea></label>

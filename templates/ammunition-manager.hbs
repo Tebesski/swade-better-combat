@@ -1,6 +1,8 @@
 <section class="standard-form better-combat-ammo-manager">
   <header class="better-combat-ammo-loaded">
-    <p aria-live="polite"><strong>{{rounds}} / {{capacity}} loaded</strong> · {{loadedName}}</p>
+    <p aria-live="polite"><strong>{{rounds}} / {{capacity}} loaded</strong> · {{loadedName}}
+      {{#if loadedShot}}<span class="hint better-combat-loaded-shot">{{loadedShot}}</span>{{/if}}
+    </p>
     {{#if canEject}}<button type="button" class="icon" data-action="eject" aria-label="Unload ammunition" data-tooltip="Unload ammunition"><i class="fa-solid fa-eject" aria-hidden="true"></i></button>{{/if}}
   </header>
   {{#if choices.length}}

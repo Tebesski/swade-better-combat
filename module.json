@@ -50,6 +50,13 @@
          "system": "swade"
       },
       {
+         "name": "edges",
+         "label": "Better Combat Edges",
+         "path": "packs/edges",
+         "type": "Item",
+         "system": "swade"
+      },
+      {
          "name": "macros",
          "label": "Better Combat Macros",
          "path": "packs/macros",
@@ -70,6 +77,7 @@
                   "action-macros",
                   "attachments",
                   "weapons",
+                  "edges",
                   "macros"
                ]
             }

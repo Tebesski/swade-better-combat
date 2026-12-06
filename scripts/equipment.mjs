@@ -1,9 +1,12 @@
 import {MODULE_ID, combatActionTaken, report, wrapMethod} from "./shared.mjs";
-import {applyAttachments} from "./attachments.mjs";
+import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent} from "./attachments.mjs";
+import {chassisConfig, chassisExpiry, chassisMod, chassisOperating, chassisPowerUnit} from "./chassis.mjs";
 import {playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
 import {legacyPoweredActions, poweredRollChanges, selectPoweredActions} from "./powered-actions.mjs";
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "./running-reload.mjs";
 import {shotgunDefaults, supplyDamageOverride} from "./range-damage.mjs";
+import {applyShotToMagazine, magazineNames, shotOverrides} from "./magazine-profile.mjs";
+import {ChargeDeadlines} from "./charge-deadlines.mjs";
 
 export const equipmentData = item => item?.getFlag?.(MODULE_ID, "equipment") ?? {};
 export function shotgunDamage(item) {
@@ -27,6 +30,7 @@ export function attackUsesAmmo(item, kind) {
 export const AMMUNITION_TYPE = `${MODULE_ID}.ammunition`;
 export const isAmmunition = item => item?.type === AMMUNITION_TYPE;
 export const isCharge = item => isAmmunition(item) && item.system.subtype === "charge";
+export const isShot = item => isAmmunition(item) && item.system.subtype === "loose";
 export const isAmmunitionSupply = item => isAmmunition(item) || supplyData(item).kind === "ammo";
 export const isCombatSupply = item => isAmmunition(item) || ["gear", "consumable"].includes(item?.type);
 export function supplyData(item) {
@@ -70,6 +74,13 @@ export const SUCCESSFUL_ATTACK = "successful-attack";
 const worldTime = () => globalThis.game?.time?.worldTime ?? 0;
 export const chargeExpired = (pack, time = worldTime()) => pack?.remainingDuration === 0
   || Number.isFinite(pack?.expiresAt) && time >= pack.expiresAt;
+function chargeExpiry(item, pack) {
+  return Number.isFinite(pack?.expiresAt) && chassisConfig(item)
+    ? chassisExpiry(item, attachedItems(item), pack) : pack?.expiresAt;
+}
+const installedChargeExpired = (item, pack) => chargeExpired({
+  expiresAt: chargeExpiry(item, pack), remainingDuration: pack?.remainingDuration
+});
 
 export function gearChargeTimer(pack, running) {
   if (!pack?.profile.duration) return pack;
@@ -129,6 +140,7 @@ export function ammoVariant(profile) {
   if (profile.damageOverride) values.push(["damageOverride", profile.damageOverride]);
   if (profile.rangeScale) values.push(["rangeScale", profile.rangeScale]);
   if (profile.damageDieSteps) values.push(["damageDieSteps", profile.damageDieSteps]);
+  if (profile.shotVariant) values.push(["magazineShot", profile.shotVariant]);
   return JSON.stringify(values);
 }
 
@@ -160,7 +172,7 @@ export function loadedAmmoInfo(item) {
   const document = batch?.itemData ? item.actor?.items.get(batch.sourceId)
     : profile && findSupplyVariant(item.actor?.items, profile, batch?.sourceId);
   const source = batch?.itemData ?? document;
-  return {rounds, capacity: whole(item.system.shots), profile, name: profile?.name, uuid: document?.uuid, img: source?.img,
+  return {rounds, capacity: whole(item.system.shots), profile, name: profile?.name, shotName: rounds ? profile?.shotName : undefined, uuid: document?.uuid, img: source?.img,
     description: source?.system?.description};
 }
 
@@ -185,16 +197,18 @@ export function canManageCharge(item) {
 
 export function loadedChargeInfo(item) {
   if (!equipmentData(item).powered) return null;
-  const {pack, active, expired} = powerState(item);
+  const {pack, active, expired, charging, expiresAt} = powerState(item);
   const document = item.actor?.items.get(pack?.sourceId);
   const source = pack?.itemData ?? document;
-  const profile = pack?.profile;
+  const unit = chassisConfig(item) && chassisPowerUnit(item, attachedItems(item));
+  const profile = unit && pack ? {...pack.profile, duration: unit.duration} : pack?.profile;
   const capacity = whole(profile?.capacity);
   return {rounds: active ? (capacity ? whole(pack.charge) : 1) : 0, capacity, profile,
     name: profile?.name, uuid: document?.uuid, img: source?.img, description: source?.system?.description,
-    status: !pack ? "Empty" : pack.burned ? "Burned out" : expired ? "Expired" : active ? "Ready" : "Depleted",
+    status: !pack ? "Empty" : pack.burned ? "Burned out" : charging ? "Charging" : expired ? "Expired" : active ? "Ready" : "Depleted",
+    ...(charging && {charging: true}),
     paused: Number.isFinite(pack?.remainingDuration),
-    timeLeft: pack?.remainingDuration ?? Math.max(0, (pack?.expiresAt ?? 0) - worldTime())};
+    timeLeft: pack?.remainingDuration ?? Math.max(0, (charging ? pack.readyAt : expiresAt ?? 0) - worldTime())};
 }
 
 function splitAmmo(batches, count, {firing = false} = {}) {
@@ -221,20 +235,32 @@ export function supplyFits(item, supply, kind = "ammo") {
 function supplyCodes(item, kind) {
   const data = equipmentData(item);
   const entries = kind === "pack" ? data.packs : data.ammunition;
-  return entries?.length ? new Set(entries.map(entry => entry.code)) : null;
+  return entries?.length ? new Set(entries.map(entry => compatibleCode(entry.code, kind))) : null;
 }
 
-function fitsSupply(item, supply, kind, codes) {
+function compatibleCode(code, kind) {
+  if (kind !== "ammo") return code;
+  return globalThis.game?.modules?.get("swade-modern-arms")?.api?.canonicalAmmoCode?.(code) ?? code;
+}
+
+const hasMagazineFeed = item => item.system.reloadType === "magazine" || ammoState(item).magazine;
+
+function fitsSupply(item, supply, kind, codes, usesMagazine = () => hasMagazineFeed(item)) {
   if (supply === item || !isCombatSupply(supply)) return false;
-  const identity = supplyIdentity(supply, {legacy: kind === "ammo" && supply.name === item.system.ammo});
-  return identity?.kind === kind && (!codes || codes.has(identity.code));
+  const data = supplyData(supply);
+  const identity = identifySupply(supply, data, kind === "ammo" && supply.name === item.system.ammo);
+  if (identity?.kind !== kind || codes && !codes.has(compatibleCode(identity.code, kind))) return false;
+  if (kind === "ammo" && isShot(supply) && magazineNames(data.forMagazines).length && usesMagazine()) return false;
+  return true;
 }
 
 export function compatibleSupplies(item, kind) {
   const items = item.actor?.items;
   if (!items) return [];
   const codes = supplyCodes(item, kind);
-  return items.filter(supply => fitsSupply(item, supply, kind, codes));
+  let magazine;
+  const usesMagazine = () => magazine ??= hasMagazineFeed(item);
+  return items.filter(supply => fitsSupply(item, supply, kind, codes, usesMagazine));
 }
 
 export function chargeTrigger(item) {
@@ -245,11 +271,13 @@ export function chargeTrigger(item) {
 export function powerState(item, action = "formula", event = "action") {
   const data = equipmentData(item);
   const pack = data.pack;
+  const expiresAt = chargeExpiry(item, pack);
+  const charging = pack?.readyAt > worldTime();
   const rule = data.actions?.[action];
-  const expired = chargeExpired(pack);
-  const active = !!(data.powered && pack && !pack.burned && !expired && (!pack.profile.capacity || pack.charge > 0));
+  const expired = pack?.remainingDuration === 0 || Number.isFinite(expiresAt) && worldTime() >= expiresAt;
+  const active = !!(data.powered && pack && !pack.burned && !charging && !expired && (!pack.profile.capacity || pack.charge > 0));
   if (data.powered && Array.isArray(data.poweredActions))
-    return {pack, active, expired, ...selectPoweredActions(data, action, event, active)};
+    return {pack, active, expired, charging, expiresAt, ...selectPoweredActions(data, action, event, active)};
   const trigger = chargeTrigger(item);
   const actionCost = data.powered ? whole(rule?.cost) : 0;
   const suspended = !!(data.automaticDisabled && trigger !== "action" && !actionCost
@@ -261,7 +289,7 @@ export function powerState(item, action = "formula", event = "action") {
   const required = !!(data.powered && (data.requiresPower || rule?.required || rule?.pack || actionCost));
   const matches = !rule?.pack || pack?.profile.code === rule.pack;
   const available = active && !suspended && matches && (!(cost || hitCost) || pack.charge >= (cost || hitCost));
-  return {active, available, required, cost, hitCost, actionCost, pack, expired, suspended, allowed: !required || available};
+  return {active, available, required, cost, hitCost, actionCost, pack, expired, charging, expiresAt, suspended, allowed: !required || available};
 }
 
 export function getActionKey(item, options, fallback = "formula") {
@@ -336,7 +364,9 @@ export function firstTraitDieIsOne(roll) {
 
 export function canUse(item, action, {rounds = 0, notify = true, event = "action", power = powerState(item, action, event)} = {}) {
   let reason;
-  if (power.actionCost && (!item.actor || !item.isOwner)) reason = "Only the item’s owner can spend charges on this action.";
+  const parent = item.type === "weapon" && mountParent(item);
+  if (chassisConfig(parent) && !chassisOperating(parent, attachedItems(parent))) reason = `${parent.name} must be worn and powered.`;
+  else if (power.actionCost && (!item.actor || !item.isOwner)) reason = "Only the item’s owner can spend charges on this action.";
   else if (!power.allowed) reason = power.suspended ? `${item.name} needs Automatic charge use enabled for this action.`
     : `${item.name} needs a charged power pack for this action.`;
   else if (usesBetterCombatAmmo(item) && ammoState(item).rounds < rounds) reason = `${item.name} needs ${rounds} loaded round(s).`;
@@ -463,10 +493,15 @@ function findSupplyVariant(items, profile, sourceId, magazine) {
   return matches(original) ? original : items.find(matches);
 }
 
-function magazineCharge(source) {
+export function magazineCharge(source) {
   if (!["consumable", AMMUNITION_TYPE].includes(source?.type) || source.system.subtype !== "magazine") return null;
   const charges = source.system.charges;
   return charges?.default ?? charges?.charges?.[0] ?? {value: 0, max: 0};
+}
+
+export function magazineShot(item) {
+  const shot = item?.getFlag?.(MODULE_ID, "magazineShot");
+  return shot?.variant && shot.overrides && shot.itemData ? shot : null;
 }
 
 function inventorySnapshot(source) {
@@ -475,6 +510,122 @@ function inventorySnapshot(source) {
   delete data.ownership;
   if (data.flags?.["swade-grid-inventory"]) delete data.flags["swade-grid-inventory"].placement;
   return data;
+}
+
+function shotVariant(shot, profile = supplyProfile(shot)) {
+  const data = supplyData(shot);
+  return JSON.stringify([ammoVariant(profile), shotOverrides(data, profile), magazineNames(data.forMagazines).sort()]);
+}
+
+function shotStock(source) {
+  const profile = supplyProfile(source);
+  return {name: source.name, sourceId: source.id, variant: shotVariant(source, profile),
+    overrides: shotOverrides(supplyData(source), profile), itemData: inventorySnapshot(source)};
+}
+
+export function isMagazineShotDrop(magazine, shot) {
+  return !!(canEditMagazine(magazine) && isShot(shot) && shot.isOwner
+    && shot.actor === magazine.actor && shot.actor.items.get(shot.id) === shot);
+}
+
+function canEditMagazine(magazine) {
+  return !!(magazine?.isOwner && magazine.actor?.isOwner && magazine.actor.items.get(magazine.id) === magazine
+    && whole(magazine.system.quantity) && whole(magazineCharge(magazine)?.max));
+}
+
+export function canUnloadMagazine(magazine) {
+  return canEditMagazine(magazine) && whole(magazineCharge(magazine).value) > 0;
+}
+
+function magazineSnapshot(magazine) {
+  const charge = magazineCharge(magazine);
+  return JSON.stringify([whole(magazine.system.quantity), whole(charge.value), whole(charge.max), magazineShot(magazine)?.variant]);
+}
+
+export function magazineShotPlan(magazine, source) {
+  if (!isMagazineShotDrop(magazine, source)) return null;
+  const names = magazineNames(supplyData(source).forMagazines);
+  if (!names.includes("*") && !names.includes(magazine.name)) return {error: `${source.name} is not compatible with ${magazine.name}.`};
+  const count = whole(source.system.quantity);
+  if (!count) return {error: `${source.name} has no rounds left.`};
+  const charge = magazineCharge(magazine);
+  const rounds = whole(charge.value), capacity = whole(charge.max);
+  const variant = shotVariant(source), loaded = magazineShot(magazine);
+  const swap = rounds > 0 && loaded?.variant !== variant;
+  const available = capacity - (swap ? 0 : rounds);
+  if (count > available) return {error: available > 0
+    ? `${magazine.name} has room for ${available} rounds. Split the Shot stack before loading it.`
+    : `${magazine.name} is full.`};
+  return {count, swap, variant, snapshot: magazineSnapshot(magazine)};
+}
+
+function standardMagazineRounds(magazine) {
+  const code = `magazine-rounds:${supplyIdentity(magazine, {legacy: true}).code}`;
+  const itemData = {name: `${magazine.name} · Standard rounds`, type: AMMUNITION_TYPE,
+    system: {subtype: "loose", ammoCode: code, quantity: 1, destroyWhenEmpty: true},
+    flags: {[MODULE_ID]: {supply: {kind: "ammo", code, forMagazines: [magazine.name]}}}};
+  return shotStock({...itemData, getFlag: () => itemData.flags[MODULE_ID].supply, toObject: () => structuredClone(itemData)});
+}
+
+async function changeMagazineShots(magazine, source, plan) {
+  const actor = magazine.actor;
+  const rounds = whole(magazineCharge(magazine).value), quantity = whole(magazine.system.quantity);
+  const old = magazineShot(magazine);
+  const next = source ? shotStock(source) : null;
+  const value = source ? (plan.swap ? 0 : rounds) + plan.count : 0;
+  const updates = [], returned = [], removed = [];
+  if (rounds && (!source || plan.swap)) {
+    const oldShot = old ?? standardMagazineRounds(magazine);
+    const matches = item => isShot(item) && item.name === oldShot.name && shotVariant(item) === oldShot.variant;
+    const original = actor.items.get(oldShot.sourceId);
+    const stack = matches(original) ? original : actor.items.find(matches);
+    if (stack) updates.push({_id: stack.id, "system.quantity": whole(stack.system.quantity) + rounds});
+    else {
+      const data = structuredClone(oldShot.itemData);
+      data.system.quantity = rounds;
+      returned.push(data);
+    }
+  }
+  const data = inventorySnapshot(magazine);
+  const charges = data.system.charges.charges;
+  charges[0].value = value;
+  if (quantity > 1) {
+    updates.push({_id: magazine.id, "system.quantity": quantity - 1});
+    data.system.quantity = 1;
+    const flags = ((data.flags ??= {})[MODULE_ID] ??= {});
+    if (next) flags.magazineShot = next;
+    else delete flags.magazineShot;
+    returned.push(data);
+  } else {
+    updates.push({_id: magazine.id, "system.charges.charges": charges, [path("magazineShot")]: next
+      ? foundry.data.operators.ForcedReplacement.create(next) : null});
+  }
+  if (source) {
+    const remaining = whole(source.system.quantity) - plan.count;
+    updates.push({_id: source.id, "system.quantity": remaining});
+    if (!remaining && source.system.destroyWhenEmpty !== false) removed.push(source.id);
+  }
+  await commitStock(actor, updates, returned, removed, "The magazine update could not be completed.");
+  return true;
+}
+
+export async function loadMagazineShots(magazine, source, expected) {
+  if (!isMagazineShotDrop(magazine, source)) return false;
+  const loaded = await withInventory(magazine.actor, () => {
+    const plan = magazineShotPlan(magazine, source);
+    if (!plan || plan.error || !expected || plan.snapshot !== expected.snapshot
+      || plan.variant !== expected.variant || plan.count !== expected.count || plan.swap !== expected.swap) return false;
+    return changeMagazineShots(magazine, source, plan);
+  });
+  if (loaded) void globalThis.game?.modules?.get("swade-grid-inventory")?.api?.playSound?.(source, "equip");
+  return loaded;
+}
+
+export async function unloadMagazineShots(magazine) {
+  if (!canUnloadMagazine(magazine)) return false;
+  const expected = magazineSnapshot(magazine);
+  return withInventory(magazine.actor, () => canUnloadMagazine(magazine)
+    && magazineSnapshot(magazine) === expected && changeMagazineShots(magazine));
 }
 
 function stockRollback(actor, updates) {
@@ -531,10 +682,11 @@ export async function commitStock(actor, updates, returned, removed, errorMessag
 
 function magazineChoice(source, charge, limit, includeBlocked = false) {
   const quantity = whole(source.system.quantity), rounds = whole(charge.value);
-  if (!quantity || !rounds || rounds > limit && !includeBlocked) return null;
-  const profile = supplyProfile(source, {legacy: true});
+  const capacity = whole(charge.max), exceedsLimit = Math.max(capacity, rounds) > limit;
+  if (!quantity || !rounds || exceedsLimit && !includeBlocked) return null;
+  const profile = applyShotToMagazine(supplyProfile(source, {legacy: true}), magazineShot(source));
   return {key: source.id, variant: ammoVariant(profile), profile, sources: [source], reserve: rounds * quantity,
-    rounds, capacity: whole(charge.max), quantity, magazine: true, ...(rounds > limit && {exceedsLimit: true})};
+    rounds, capacity, quantity, magazine: true, ...(exceedsLimit && {exceedsLimit: true})};
 }
 
 export function ammoChoices(item, {includeBlocked = false} = {}) {
@@ -569,9 +721,18 @@ function stockUpdates(item) {
   const change = (source, delta) => { edit(source)["system.quantity"] = quantity(source) + delta; };
 
   function returnMagazine(batch, excludedSourceId) {
+    if (batch.itemData && batch.profile.shotVariant) {
+      if (!batch.rounds && batch.profile.destroyWhenEmpty !== false) return;
+      const data = structuredClone(batch.itemData);
+      data.system.quantity = 1;
+      data.system.charges.charges[0].value = batch.rounds;
+      if (!batch.rounds) delete data.flags[MODULE_ID].magazineShot;
+      returns.set(Symbol(), data);
+      return;
+    }
     const variant = ammoVariant(batch.profile);
     const savedCapacity = magazineCapacity(batch);
-    const matching = item.actor.items.filter(source => matchesVariant(source, batch.profile, variant, true)
+    const matching = item.actor.items.filter(source => !magazineShot(source) && matchesVariant(source, batch.profile, variant, true)
       && (!savedCapacity || whole(magazineCharge(source)?.max) === savedCapacity));
     const template = batch.itemData ?? (matching[0] && inventorySnapshot(matching[0]));
     const capacity = whole(template?.system.charges?.charges?.[0]?.max) || whole(item.system.shots) || batch.rounds;
@@ -620,9 +781,12 @@ function stockUpdates(item) {
     const magazines = new Map();
     for (const batch of batches) {
       if (!batch.profile) throw new Error("Discard the untyped rounds before switching ammunition.");
-      const variant = ammoVariant(batch.profile);
       if (batch.magazine) {
-        const key = JSON.stringify([variant, magazineCapacity(batch)]);
+        if (batch.profile.shotVariant) {
+          returnMagazine(batch, excludedSourceId);
+          continue;
+        }
+        const key = JSON.stringify([ammoVariant(batch.profile), magazineCapacity(batch)]);
         const existing = magazines.get(key);
         magazines.set(key, {...batch, rounds: batch.rounds + (existing?.rounds ?? 0)});
         continue;
@@ -631,7 +795,7 @@ function stockUpdates(item) {
       if (source) {
         change(source, batch.rounds);
       } else {
-        const key = batch.sourceId ?? variant;
+        const key = batch.sourceId ?? ammoVariant(batch.profile);
         const existing = returns.get(key);
         if (existing) existing.system.quantity += batch.rounds;
         else {
@@ -659,25 +823,45 @@ function stockUpdates(item) {
   return {change, returnAmmo, commit};
 }
 
+export function ammoLoadPlan(item, sourceId, requested = Infinity, expected = {}) {
+  const source = item.actor.items.get(sourceId);
+  if (!supplyFits(item, source)) return null;
+  const capacity = whole(item.system.shots);
+  const charge = magazineCharge(source);
+  const choice = charge ? magazineChoice(source, charge, capacity) : looseAmmoChoice(item, source, expected.onlySource);
+  if (!choice || (expected.variant !== undefined && choice.variant !== expected.variant)
+    || (expected.capacity !== undefined && choice.capacity !== expected.capacity)) return null;
+  const state = ammoState(item);
+  const loaded = ammoStockSnapshot(state);
+  if (expected.loaded && !sameAmmoStock(loaded, expected.loaded)) return null;
+  const same = !choice.magazine && !state.magazine && loaded.variant === choice.variant;
+  const current = same ? state.rounds : 0;
+  const count = choice.magazine ? choice.rounds : Math.min(capacity - current, choice.reserve, requested);
+  if (!Number.isSafeInteger(count) || count <= 0 || (expected.exact && count !== requested)) return null;
+  return {choice, state, loaded, same, count};
+}
+
+function looseAmmoChoice(item, source, onlySource) {
+  const quantity = whole(source.system.quantity);
+  if (!quantity) return null;
+  const profile = supplyProfile(source, {legacy: true});
+  const variant = ammoVariant(profile);
+  const choice = {variant, profile, reserve: quantity, sources: [source]};
+  if (onlySource) return choice;
+  const codes = supplyCodes(item, "ammo");
+  for (const other of item.actor.items.filter(entry => entry !== source && entry.name === source.name)) {
+    const available = whole(other.system.quantity);
+    if (!available || magazineCharge(other) || !fitsSupply(item, other, "ammo", codes)
+      || ammoVariant(supplyProfile(other, {legacy: true})) !== variant) continue;
+    choice.sources.push(other);
+    choice.reserve += available;
+  }
+  return choice;
+}
+
 export async function reloadAmmo(item, sourceId, requested = Infinity, expected = {}) {
   if (!item.actor?.isOwner || !item.isOwner || !usesBetterCombatAmmo(item)) return false;
-  const prepare = () => {
-    const source = item.actor.items.get(sourceId);
-    if (!supplyFits(item, source)) return null;
-    const capacity = whole(item.system.shots);
-    const charge = magazineCharge(source);
-    const choice = charge ? magazineChoice(source, charge, capacity)
-      : ammoChoices(item).find(entry => entry.sources.includes(source));
-    if (!choice || (expected.variant !== undefined && choice.variant !== expected.variant)) return null;
-    const state = ammoState(item);
-    const loaded = ammoStockSnapshot(state);
-    if (expected.loaded && !sameAmmoStock(loaded, expected.loaded)) return null;
-    const same = !choice.magazine && !state.magazine && loaded.variant === choice.variant;
-    const current = same ? state.rounds : 0;
-    const count = choice.magazine ? choice.rounds : Math.min(capacity - current, choice.reserve, requested);
-    if (!Number.isSafeInteger(count) || count <= 0 || (expected.exact && count !== requested)) return null;
-    return {choice, state, loaded, same, count};
-  };
+  const prepare = () => ammoLoadPlan(item, sourceId, requested, expected);
   let prior;
   if (requiresRunningReload(item)) {
     prior = prepare();
@@ -696,7 +880,7 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
       stock.change(source, -1);
       await stock.commit([{rounds: count, profile: choice.profile, sourceId, magazine: true, itemData: inventorySnapshot(source)}]);
       void playWeaponSound(item, "reload");
-      combatActionTaken(item.actor);
+      combatActionTaken(item.actor, {item});
       return true;
     }
     const batches = same ? [...state.batches] : [];
@@ -713,7 +897,7 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
     }
     await stock.commit(batches);
     void playWeaponSound(item, "reload");
-    combatActionTaken(item.actor);
+    combatActionTaken(item.actor, {item});
     return true;
   });
 }
@@ -729,7 +913,7 @@ export async function unloadAmmo(item, {amount = Infinity, discardUntyped = fals
     const stock = stockUpdates(item);
     if (state.profile) stock.returnAmmo(taken);
     await stock.commit(remaining);
-    combatActionTaken(item.actor);
+    combatActionTaken(item.actor, {item});
     return true;
   });
 }
@@ -737,29 +921,31 @@ export async function unloadAmmo(item, {amount = Infinity, discardUntyped = fals
 export function chargeSupply(source, options) {
   const profile = supplyProfile(source, options);
   const quantity = whole(source.system.quantity);
-  const {partialCharges = [], expiresAt, remainingDuration} = supplyData(source);
+  const {partialCharges = [], expiresAt, remainingDuration, readyAt} = supplyData(source);
   const native = isCharge(source);
-  const charge = native ? chargeExpired({expiresAt, remainingDuration}) ? 0 : Math.min(profile.capacity, whole(defaultCharge(source)?.value))
+  // Keep the battery's original deadline so reinstalling it does not add the upgrade's runtime twice.
+  const effectiveExpiry = chargeExpiry(options?.host, {expiresAt});
+  const charge = native ? chargeExpired({expiresAt: effectiveExpiry, remainingDuration}) ? 0 : Math.min(profile.capacity, whole(defaultCharge(source)?.value))
     : quantity > partialCharges.length ? profile.capacity : whole(partialCharges[0]);
   const usable = quantity > 0 && (!native || charge > 0 || !profile.expendable && profile.destroyWhenEmpty === false);
   return {profile, quantity, charge, usable, remainingDuration: Number.isFinite(remainingDuration) ? remainingDuration : null,
-    expiresAt: Number.isFinite(expiresAt) ? expiresAt : null};
+    expiresAt: Number.isFinite(expiresAt) ? expiresAt : null, effectiveExpiry, ...(Number.isFinite(readyAt) && {readyAt})};
 }
 
-export function discardablePack(pack) {
+export function discardablePack(pack, item) {
   if (!pack) return false;
   const disposable = pack.itemData ? pack.profile.destroyWhenEmpty !== false : pack.profile.expendable;
-  return pack.burned || !!(disposable && (chargeExpired(pack) || !pack.charge));
+  return pack.burned || !!(disposable && (installedChargeExpired(item, pack) || !pack.charge));
 }
 
-function returnCharge(pack) {
+function returnCharge(pack, expired) {
   const data = structuredClone(pack.itemData);
   data.system.quantity = 1;
-  data.system.charges.charges[0].value = chargeExpired(pack) ? 0 : pack.charge;
+  data.system.charges.charges[0].value = expired ? 0 : pack.charge;
   data.flags ??= {};
   data.flags[MODULE_ID] ??= {};
   data.flags[MODULE_ID].supply = {...data.flags[MODULE_ID].supply, expiresAt: pack.expiresAt ?? null,
-    remainingDuration: pack.remainingDuration ?? null};
+    remainingDuration: pack.remainingDuration ?? null, ...(Number.isFinite(pack.readyAt) && {readyAt: pack.readyAt})};
   return data;
 }
 
@@ -769,15 +955,18 @@ export async function servicePack(item, operation, sourceId, expectedPackId) {
   const remove = operation === "remove" || operation === "replace";
   if (install && requiresRunningReload(item)) {
     const {pack} = equipmentData(item);
-    if (expectedPackId !== undefined && (pack?.id ?? null) !== expectedPackId || pack && !discardablePack(pack) && !remove) return false;
+    if (expectedPackId !== undefined && (pack?.id ?? null) !== expectedPackId || pack && !discardablePack(pack, item) && !remove) return false;
     const source = item.actor.items.get(sourceId);
-    if (!supplyFits(item, source, "pack") || !chargeSupply(source, {includeApplications: false}).usable) return false;
+    if (!supplyFits(item, source, "pack") || !chargeSupply(source, {host: item, includeApplications: false}).usable) return false;
     if (!await approveRunningReload(item)) return null;
     expectedPackId = pack?.id ?? null;
   }
   return withInventory(item.actor, async () => {
     const data = equipmentData(item);
     const pack = data.pack;
+    const expired = installedChargeExpired(item, pack);
+    const disposable = discardablePack(pack, item);
+    const chassis = chassisConfig(item);
     const toggleable = item.type === "gear" && item.getFlag(MODULE_ID, "gearToggle")?.enabled;
     const running = !toggleable || !!item.getFlag(MODULE_ID, "gearToggleState")?.id;
     if (expectedPackId !== undefined && (pack?.id ?? null) !== expectedPackId) return false;
@@ -786,21 +975,24 @@ export async function servicePack(item, operation, sourceId, expectedPackId) {
     let source, supply;
     const returned = [], removed = [];
     if (install) {
-      if (pack && !discardablePack(pack) && !remove) throw new Error("Remove the installed charge first.");
+      if (pack && !disposable && !remove) throw new Error("Remove the installed charge first.");
       source = item.actor.items.get(sourceId);
       if (!supplyFits(item, source, "pack")) return false;
-      supply = chargeSupply(source);
+      supply = chargeSupply(source, {host: item});
       if (!supply.usable) return false;
     }
     if (operation === "recharge") {
       if (!pack || pack.burned || !pack.profile.capacity || pack.profile.expendable) return false;
+      if (pack.readyAt > worldTime()) return false;
+      const unit = chassis && chassisPowerUnit(item, attachedItems(item));
+      const readyAt = unit ? worldTime() + unit.recharge : worldTime();
       const charged = {...pack, charge: pack.profile.capacity, remainingDuration: null,
-        expiresAt: pack.profile.duration ? worldTime() + pack.profile.duration : null};
+        expiresAt: pack.profile.duration ? readyAt + pack.profile.duration : null, ...(unit && {readyAt})};
       update[path("equipment.pack")] = running ? charged : gearChargeTimer(charged, false);
     } else if (remove) {
       if (!pack) return false;
-      if (!discardablePack(pack)) {
-        if (pack.itemData) returned.push(returnCharge(toggleable ? gearChargeTimer(pack, false) : pack));
+      if (!disposable) {
+        if (pack.itemData) returned.push(returnCharge(toggleable ? gearChargeTimer(pack, false) : pack, expired));
         else {
           const original = inventoryItem(item, pack.profile, pack.sourceId);
           const partial = [...supplyData(original).partialCharges ?? []];
@@ -811,15 +1003,15 @@ export async function servicePack(item, operation, sourceId, expectedPackId) {
         }
       }
       update[path("equipment.pack")] = null;
-      if (pack.burned || chargeExpired(pack) || pack.itemData && !pack.charge) update[path("equipment.needsReplacement")] = true;
+      if (pack.burned || expired || pack.itemData && !pack.charge) update[path("equipment.needsReplacement")] = true;
     } else if (!install) return false;
     if (install) {
-      const {profile, charge, quantity, expiresAt, remainingDuration} = supply;
+      const {profile, charge, quantity, expiresAt, remainingDuration, readyAt} = supply;
       const prior = updates.find(entry => entry._id === source.id);
       const stock = prior ?? {_id: source.id, "system.quantity": quantity};
       stock["system.quantity"]--;
       const installed = {id: foundry.utils.randomID(), sourceId, profile, charge, burned: false,
-        itemData: null, expiresAt: null, hitSpends: [], chargeEvents: []};
+        itemData: null, expiresAt: null, hitSpends: [], chargeEvents: [], ...(Number.isFinite(readyAt) && {readyAt})};
       if (isCharge(source)) {
         installed.itemData = inventorySnapshot(source);
         installed.remainingDuration = remainingDuration;
@@ -840,25 +1032,47 @@ export async function servicePack(item, operation, sourceId, expectedPackId) {
     if (pack && (remove || install)) playPoweredSounds(matchingRules(pack.profile), "soundUncharge");
     if (source || operation === "recharge") playPoweredSounds(matchingRules(update[path("equipment.pack")].profile), "soundCharge");
     if (source) void globalThis.game?.modules?.get("swade-grid-inventory")?.api?.playSound?.(source, "equip");
-    combatActionTaken(item.actor);
+    combatActionTaken(item.actor, {item});
     return true;
   });
 }
 
 export function installEquipment(openReload) {
-  const timed = new Map();
+  const timed = new ChargeDeadlines();
+  const batteryMounts = new WeakMap();
+  wrapMethod(CONFIG.Actor?.documentClass?.prototype, "calcMaxCarryCapacity", function (original, ...args) {
+    return original(...args) * chassisCarryMultiplier(this);
+  });
   Hooks.on("swadePreRollAttribute", addRunningReloadPenalty);
-  function track(item) {
+  Hooks.on("swadePreRollSkill", addChassisSkillModifiers);
+  Hooks.on("preCreateItem", item => {
+    const pack = item.actor && chassisConfig(item) && equipmentData(item).pack;
+    if (pack?.profile?.duration && pack.expiresAt == null)
+      item.updateSource({[path("equipment.pack.expiresAt")]: worldTime() + pack.profile.duration});
+  });
+  function track(item, initialize = false) {
     const pack = item.actor && equipmentData(item).pack;
-    if (Number.isFinite(pack?.expiresAt) && !pack.burned) timed.set(item, pack.expiresAt);
+    const expiresAt = chargeExpiry(item, pack);
+    if (Number.isFinite(expiresAt) && !pack.burned) timed.set(item, expiresAt, pack.readyAt);
     else timed.delete(item);
-    if (item.type === "gear" && Number.isFinite(pack?.expiresAt)) Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
+    if (initialize && item.type === "gear" && Number.isFinite(pack?.expiresAt)) Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
+  }
+  function batteryMount(item) {
+    return chassisMod(item)?.battery ? mountParent(item) : null;
+  }
+  function trackInventory(actor) {
+    for (const item of actor.items) {
+      track(item, true);
+      const host = batteryMount(item);
+      if (host) batteryMounts.set(item, host);
+      else batteryMounts.delete(item);
+    }
   }
   Hooks.once("ready", () => {
-    for (const actor of game.actors) for (const item of actor.items) track(item);
+    for (const actor of game.actors) trackInventory(actor);
   });
   function trackToken(token) {
-    if (!token.actorLink && token.actor) for (const item of token.actor.items) track(item);
+    if (!token.actorLink && token.actor) trackInventory(token.actor);
   }
   Hooks.on("canvasReady", canvas => {
     for (const token of canvas.scene.tokens) trackToken(token);
@@ -869,8 +1083,22 @@ export function installEquipment(openReload) {
     for (const item of timed.keys()) if (item.actor?.token === token) timed.delete(item);
     trackToken(token);
   });
-  for (const hook of ["createItem", "updateItem"]) Hooks.on(hook, track);
-  Hooks.on("deleteItem", item => timed.delete(item));
+  const trackChassis = (item, removed = false) => {
+    const previous = batteryMounts.get(item);
+    const current = removed ? null : batteryMount(item);
+    if (current) batteryMounts.set(item, current);
+    else batteryMounts.delete(item);
+    if (previous !== current && chassisConfig(previous)) track(previous);
+    if (chassisConfig(current)) track(current);
+  };
+  for (const hook of ["createItem", "updateItem"]) Hooks.on(hook, item => {
+    track(item, hook === "createItem");
+    trackChassis(item);
+  });
+  Hooks.on("deleteItem", item => {
+    timed.delete(item);
+    trackChassis(item, true);
+  });
   Hooks.on("deleteActor", actor => {
     for (const item of timed.keys()) if (item.actor === actor) timed.delete(item);
   });
@@ -883,8 +1111,7 @@ export function installEquipment(openReload) {
   Hooks.on("updateWorldTime", (time, delta) => {
     if (!delta) return;
     const due = new Map();
-    for (const [item, expiresAt] of timed) {
-      if ((time >= expiresAt) === (time - delta >= expiresAt)) continue;
+    for (const item of timed.crossed(time - delta, time)) {
       const actor = item.actor;
       if (!actor || actor.items.get(item.id) !== item) { timed.delete(item); continue; }
       if (!due.has(actor)) due.set(actor, []);
@@ -895,7 +1122,7 @@ export function installEquipment(openReload) {
       actor.render(false);
       for (const item of items) {
         item.render(false);
-        if (item.type === "gear" && time >= timed.get(item)) Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
+        if (item.type === "gear" && time >= timed.get(item)?.expiresAt) Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
       }
     }
   });

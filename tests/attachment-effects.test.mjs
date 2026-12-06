@@ -1,8 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {isDeepStrictEqual} from "node:util";
 import {droppedAttachmentEffects, editAttachmentEffect, installAttachmentEffectGuards, projectAttachmentEffects} from "../scripts/attachment-effects.mjs";
 import {flashlightAttachment} from "../scripts/flashlight.mjs";
-import {linkedAttachmentSource} from "../scripts/attachment-effect-links.mjs";
+import {clearAttachmentEffectUses, linkedAttachmentSource, registerAttachmentEffectLinks} from "../scripts/attachment-effect-links.mjs";
 
 const moduleId = "swade-better-combat";
 const document = data => ({...data, id: data._id, toObject: () => structuredClone(data)});
@@ -25,7 +26,10 @@ test("dropping an Effect item copies its effects without a timer or a transfer f
   assert.deepEqual(await droppedAttachmentEffects({type: "Item"}, item), []);
 });
 
-test("mounted effects use the host as parent without changing its source collection", () => {
+test("mounted effects keep unchanged projections on the host without changing its source collection", t => {
+  const priorFoundry = globalThis.foundry;
+  t.after(() => { globalThis.foundry = priorFoundry; });
+  globalThis.foundry = {utils: {equals: isDeepStrictEqual}};
   const effects = new Map([["native", {id: "native"}]]);
   effects.createDocument = data => ({...document(data), parent: host});
   const host = {effects};
@@ -44,6 +48,7 @@ test("mounted effects use the host as parent without changing its source collect
   assert.notEqual(a.id, b.id);
   projectAttachmentEffects(host, [second]);
   assert.deepEqual([...effects.keys()], ["native", b.id]);
+  assert.equal(effects.get(b.id), b);
   class Effect { static applyChange(_target, change) { return change; } }
   globalThis.CONFIG = {ActiveEffect: {documentClass: Effect}};
   globalThis.Hooks = {on() {}};
@@ -57,6 +62,19 @@ test("mounted effects use the host as parent without changing its source collect
   assert.equal(change.value.dim, 40);
   projectAttachmentEffects(host, []);
   assert.deepEqual([...effects.keys()], ["native"]);
+});
+
+test("a mounted targeting computer follows the skill identifier when its name differs", () => {
+  const effects = new Map();
+  effects.createDocument = document;
+  const host = {actor: {itemTypes: {skill: [{id: "shootingSkill", name: "Schießen", system: {swid: "shooting"}}]}}, effects};
+  const change = {key: "@Skill{Shooting}[system.die.modifier]", value: 2, type: "add"};
+  const source = document({_id: "effect", type: "base", system: {changes: [change]}, flags: {
+    [moduleId]: {attachmentEffectSource: {skill: {name: "Shooting", swid: "shooting"}}}
+  }});
+  projectAttachmentEffects(host, [{id: "computer", effects: [source]}]);
+  assert.equal([...effects.values()][0].system.changes[0].key, "@Skill{shootingSkill}[system.die.modifier]");
+  assert.equal(source.system.changes[0].key, "@Skill{Shooting}[system.die.modifier]");
 });
 
 test("existing attachment references follow their source and edit the original effect", async () => {
@@ -104,4 +122,38 @@ test("several linked effects from the same compendium Item share one fetch", asy
   assert.deepEqual(lookups, [itemUuid]);
   assert.equal(linkedAttachmentSource(reference("a")).id, "a");
   assert.equal(linkedAttachmentSource(reference("b")).id, "b");
+});
+
+test("redirected attachment links refresh only actors using the canonical source", async () => {
+  const old = "Compendium.test.old.Item.light.ActiveEffect.effect";
+  const itemUuid = "Compendium.test.new.Item.light";
+  const canonical = itemUuid + ".ActiveEffect.effect";
+  const reference = {flags: {[moduleId]: {attachmentEffectSource: {uuid: old}}}};
+  let current = {id: "effect", name: "Before"};
+  let resets = 0;
+  const actor = {id: "affected", reset: () => resets++, getActiveTokens: () => [], render() {}};
+  const unrelated = {id: "unrelated", reset() { assert.fail("Unrelated actor reset"); }};
+  const hooks = new Map(), lookups = [];
+  globalThis.Hooks = {on(name, callback) { hooks.set(name, callback); }};
+  globalThis.game = {actors: new Map([[actor.id, actor], [unrelated.id, unrelated]])};
+  game.actors[Symbol.iterator] = () => assert.fail("Actor collection scanned");
+  globalThis.foundry = {utils: {parseUuid: () => ({uuid: canonical}), async fromUuid(uuid) {
+    lookups.push(uuid);
+    return {documentName: "Item", effects: new Map([["effect", current]])};
+  }}, applications: {instances: new Map()}};
+  registerAttachmentEffectLinks();
+  linkedAttachmentSource(reference, actor);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resets, 1);
+  assert.equal(linkedAttachmentSource(reference, actor).name, "Before");
+  current = {uuid: canonical, id: "effect", name: "After"};
+  hooks.get("updateCompendium")({collection: "test.new"}, [{id: "light", documentName: "Item"}]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resets, 2);
+  assert.deepEqual(lookups, [itemUuid, itemUuid]);
+  assert.equal(linkedAttachmentSource(reference).name, "After");
+  clearAttachmentEffectUses(actor);
+  hooks.get("updateActiveEffect")(current);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resets, 2);
 });

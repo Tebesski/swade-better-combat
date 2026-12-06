@@ -54,6 +54,8 @@ export async function automaticVigor(actor, flavor, options = {}) {
     roll = roll.constructor.fromTerms([pool, new OperatorTerm({operator: negative ? "-" : "+"}), modifier, ...rest], roll.options);
   }
   roll.setRerollable(false);
+  roll.options ??= {};
+  roll.options[MODULE_ID] = {...roll.options[MODULE_ID], automaticTrait: true};
   await roll.evaluate();
   await roll.toMessage({speaker: ChatMessage.getSpeaker({actor}), flavor: typeof flavor === "function" ? flavor(roll) : flavor},
     {messageMode: game.settings.get("core", "messageMode")});
@@ -67,9 +69,10 @@ function injuryKind(result) {
     text === kind || text.startsWith(kind + ":") || text.startsWith(kind + " :")));
 }
 
-async function injuryEffect(actor, result, {kind, img}, {duration, expiresAt, location: arm, assignmentId}, replacing) {
+async function injuryEffect(actor, result, {kind, img}, {duration, expiresAt, location: arm, assignmentId, damageApplicationId}, replacing) {
   const linked = result.documentUuid ? await foundry.utils.fromUuid(result.documentUuid).catch(() => null) : null;
   const injury = {kind: kind ?? "custom", duration, expiresAt, assignmentId};
+  if (damageApplicationId) injury.damageApplicationId = damageApplicationId;
   const effects = game.modules.get(betterEffects)?.api;
   if (linked?.type === "swade-better-effects.effect" && effects?.applyEffectTemplate) {
     const created = await effects.applyEffectTemplate(linked, actor);
@@ -185,11 +188,13 @@ async function applyInjuryResults(actor, table, {results, roll}, assignment, pre
 const injuryAssignment = (duration, location) => ({duration, location: location ?? null,
   expiresAt: duration === "day" ? game.time.worldTime + 86400 : null});
 
-export async function rollInjury(actor, duration, location) {
+export async function rollInjury(actor, duration, location, damageApplicationId) {
   const prevent = actor.flags?.[MODULE_ID]?.recovery?.preventInjury;
   if (prevent === true || prevent === "true") return;
   const table = await findInjuryTable();
-  if (table) return applyInjuryResults(actor, table, await drawInjury(table), injuryAssignment(duration, location));
+  if (table) return applyInjuryResults(actor, table, await drawInjury(table), {
+    ...injuryAssignment(duration, location), ...(damageApplicationId ? {damageApplicationId} : {})
+  });
 }
 
 async function injuryChoices(table, found = new Map(), visited = new Set()) {
