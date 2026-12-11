@@ -152,12 +152,14 @@ async function commitDamage(message, token, values, onApplied) {
     const fullySoaked = soaked > 0 && remaining === 0;
     const status = remaining ? 2 : result.shaken && !fullySoaked ? 1 : 0;
     const context = {betterCombat: true, damage: {total: damage, ap}, status, wounds: {applied: result.wounds, taken: remaining, soaked},
-      doubleShaken: result.doubleShaken, isHeavyWeapon: heavyWeapon};
+      doubleShaken: result.doubleShaken, isHeavyWeapon: heavyWeapon, tokenUuid: token.uuid,
+      flags: message.flags?.["swade-better-effects"]?.context?.roll};
     if (!canApplyDamage(actor, context, remaining, status)) return false;
     const wasShaken = actor.statuses.has("shaken");
     const injuries = remaining ? await applyWounds(actor, token, remaining, {gritty: !result.doubleShaken,
       location: message.flags?.["swade-better-called-shots"]?.shot?.id, source: message.speaker, message, automatic: !!onApplied}) : {};
     const shaken = result.shaken && !fullySoaked;
+    context.shakenAfterDamage = shaken;
     if (actor.type !== "vehicle" && (fullySoaked || result.shaken) && actor.statuses.has("shaken") !== shaken) {
       try {
         await actor.toggleActiveEffect("shaken", {active: shaken});

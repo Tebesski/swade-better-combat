@@ -32,6 +32,8 @@ export function visionPenalty(actor, penalty, source, target = source) {
   if (penalty >= 0) return penalty;
   source = asDocument(source);
   target = asDocument(target);
+  const fantasy = globalThis.game?.modules?.get("swade-better-setting")?.api?.fantasyVision?.(actor, penalty, source, target) ?? penalty;
+  if (penalty >= -4 && globalThis.game?.modules?.get("swade-better-vehicles")?.api?.vehicleNightVision?.(source)) return 0;
   const sight = source?.sight;
   if (sight?.enabled && target) {
     const modes = source.detectionModes ?? {};
@@ -47,7 +49,7 @@ export function visionPenalty(actor, penalty, source, target = source) {
     }
     if (!blinded && penalty >= -4 && ["lowLiVis", "lowLightVision"].includes(sight.visionMode)) return 0;
   }
-  return penalty >= -4 && actor?.items?.some(item => item.system.swid === "low-light-vision") ? 0 : penalty;
+  return penalty >= -4 && actor?.items?.some(item => item.system.swid === "low-light-vision") ? 0 : fantasy;
 }
 function sourceToken(actor) {
   const tokens = actor.getActiveTokens?.() ?? [];
@@ -133,7 +135,7 @@ export function installIllumination() {
     const swid = skill?.system.swid ?? skill?.name?.toLowerCase();
     const item = typeof options.item === "string" ? actor.items.get(options.item) : options.item;
     if (!visualSkills.has(swid) && item?.type !== "power" && item?.type !== "weapon" && trait !== "agility") return;
-    const source = sourceToken(actor);
+    const source = sourceToken(item?.actor?.type === "vehicle" ? item.actor : actor) ?? sourceToken(actor);
     if (!source) return;
     automatedRolls.set(roll, null);
     const suppression = options.betterCombatSuppression;

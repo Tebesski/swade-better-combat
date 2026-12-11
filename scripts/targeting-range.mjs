@@ -112,6 +112,9 @@ function occupiedCenters(token, position, grid, cache) {
 const currentPosition = Object.freeze({});
 
 export function reachDistance(source, target, from = currentPosition, to = currentPosition, cache) {
+  const boardedVehicle = globalThis.game?.modules?.get("swade-better-vehicles")?.api?.boardedVehicle;
+  if (from === currentPosition) source = boardedVehicle?.(source) ?? source;
+  if (to === currentPosition) target = boardedVehicle?.(target) ?? target;
   const grid = source.parent?.grid;
   if (!grid || source.parent !== target.parent) return Infinity;
   const unit = grid.distance || 1;

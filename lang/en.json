@@ -2,6 +2,25 @@
   "SWADE": {"BonusDamage": "Bonus Damage"},
   "TYPES": {"Item": {"swade-better-combat": {"ammunition": "Ammunition", "attachment": "Attachment"}}},
   "swade-better-combat": {
+    "OutOfReach": "Out of reach",
+    "Berserk": {
+      "Title": "Berserk",
+      "Trigger": "Roll Smarts to resist going Berserk, or choose to go Berserk now.",
+      "RollSmarts": "Roll Smarts",
+      "Enter": "Go Berserk",
+      "End": "End Berserk"
+    },
+    "Reactions": {
+      "Locate": "Locate token",
+      "FirstUsed": "First Strike Used",
+      "CounterUsed": "Counterattack Used",
+      "Attack": "Free Attack",
+      "ChooseWeapon": "Choose a melee weapon to attack {target}.",
+      "Skip": "Skip",
+      "Unavailable": "This Free Attack is no longer available.",
+      "NeedsFighting": "Add Fighting to roll this Free Attack.",
+      "Unrecorded": "The Free Attack rolled, but its use could not be recorded."
+    },
     "injuryArmRestricted": "{name} prevents using this item.",
     "Damage": {
       "Breakdown": "Damage breakdown",

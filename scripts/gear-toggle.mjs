@@ -150,7 +150,7 @@ export async function toggleGear(item) {
         toggleActive: !state, sound: config.sounds?.[when]};
     });
     if (!event) return;
-    combatActionTaken(item.actor, {item});
+    combatActionTaken(item.actor, {item, action: event.toggleActive ? "Switch on" : "Switch off"});
     void playCombatSound(event.sound).catch(error => console.warn(MODULE_ID + " | Gear sound", error));
     const {behaviors, toggleActive} = event;
     for (const behavior of behaviors) {

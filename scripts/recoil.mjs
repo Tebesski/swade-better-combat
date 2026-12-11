@@ -1,6 +1,37 @@
 import {t} from "./i18n.mjs";
+import {wrapMethod} from "./shared.mjs";
 
 const recoilLabel = () => t("swade-better-combat.Recoil");
+const moved = new WeakMap();
+
+function turnOf(token, combat) {
+  if (!token || !combat?.started || combat.system?.awaitingNextRound || combat.combatant?.token?.uuid !== token.uuid) return null;
+  return `${combat.id}:${combat.round}:${combat.combatant.id ?? combat.turn}`;
+}
+
+export function noteRecoilMovement(token, movement, combat) {
+  const turn = turnOf(token, combat);
+  if (!turn) return;
+  const path = [movement.origin, ...(movement.passed?.waypoints ?? []), movement.destination].filter(Boolean);
+  const [origin] = path;
+  if (path.some(point => ["x", "y", "elevation"].some(key => (origin[key] ?? 0) !== (point[key] ?? 0)))) moved.set(token, turn);
+}
+
+export function installRecoilTracking() {
+  wrapMethod(CONFIG.Token.documentClass.prototype, "_onUpdate", function (original, changes, options, ...args) {
+    if (options?._clearMovementHistory || changes._movementHistory?.length === 0) moved.delete(this);
+    return original(changes, options, ...args);
+  });
+  Hooks.on("moveToken", (token, movement) => noteRecoilMovement(token, movement, game.combat));
+}
+
+export function stationaryRecoil(source, attachment, combat = globalThis.game?.combat) {
+  const turn = turnOf(source, combat);
+  if (!turn || moved.get(source) === turn || source.movementHistory?.length > 1) return attachment;
+  const edges = source.actor?.itemTypes?.edge ?? source.actor?.items ?? [];
+  return edges.some(item => item.type === "edge" && (["rock-and-roll", "rock-n-roll"].includes(item.system.swid)
+    || /^rock\s*(?:and|&|['’]?n['’]?)\s*roll!?$/i.test(item.name))) ? Math.max(2, attachment) : attachment;
+}
 
 function isRecoil(modifier) {
   if (Array.isArray(modifier.tags) && modifier.tags.includes("recoil")) return true;

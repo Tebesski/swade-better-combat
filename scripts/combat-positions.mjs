@@ -1,11 +1,9 @@
-import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
 import {mountParent, requiresTwoHands} from "./attachments.mjs";
 import {freeAttackReach, opponents, voluntarySegment} from "./reactions.mjs";
 import {reachDistance} from "./targeting-range.mjs";
 
-const slug = value => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
-export const hasCombatEdge = (actor, id) => actor?.itemTypes?.edge?.some(item =>
-  [slug(item.name), slug(item.system.swid)].includes(id)) ?? false;
+export {hasCombatEdge};
 
 export function oversizedPenalty(actor, twoHanded, usesBothHands) {
   if (!twoHanded || usesBothHands || hasCombatEdge(actor, "oversize-weapon-master")) return 0;

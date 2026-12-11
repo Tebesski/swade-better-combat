@@ -31,6 +31,7 @@ export function installTurnActions() {
 
   function applySelection(app, root) {
     if (!(app instanceof game.swade.RollDialog) || !app.isTraitRoll) return;
+    if (app.ctx.roll.options?.betterCombatFreeAttack) return;
     const actor = app.ctx.actor ?? app.ctx.item?.actor;
     const planned = actor?.uuid === turn?.actorUuid ? turn?.radioId : undefined;
     let selection = rollSelections.get(app);

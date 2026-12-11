@@ -149,7 +149,7 @@ async function resolveAttack(message, attack) {
         wounds: applied.woundsAdded ?? applied.wounds, incapacitated: applied.incapacitated, shaken: applied.shaken});
       if (context && applied.state && !hit.called)
         Object.assign(updates, effects?.automaticDamageCardUpdates?.(token, {id, roll: roll.toJSON(), context,
-          state: applied.state, shot, raise, undo: applied.undo}));
+          state: applied.state, reason: applied.reason, shot, raise, undo: applied.undo}));
     } catch (error) { report(error); }
   }
   if (!saved && rows.length === oldCount) return;
@@ -182,28 +182,5 @@ export function installAutomaticDamage() {
   Hooks.on("updateChatMessage", (message, changes) => {
     const key = `flags.${MODULE_ID}.suppression.selected`;
     if (Array.isArray(changes[key] ?? foundry.utils.getProperty(changes, key))) queue(message, true);
-  });
-  Hooks.on("renderChatMessageHTML", (message, html) => {
-    const rows = unsavedResults.get(message)?.rows ?? message.flags?.[MODULE_ID]?.automaticDamage;
-    if (!rows?.length || message.isContentVisible === false || html.querySelector(".better-combat-automatic-damage")) return;
-    const section = document.createElement("details");
-    section.className = "better-combat-automatic-damage";
-    const summary = document.createElement("summary");
-    summary.textContent = "Automatic damage";
-    const list = document.createElement("ul");
-    for (const row of rows) {
-      if (!game.user.isGM) {
-        const token = foundry.utils.fromUuidSync(row.uuid);
-        if (!token || token.hidden && !token.isOwner) continue;
-      }
-      const item = document.createElement("li");
-      const wounds = row.wounds ? `${row.wounds} ${row.wounds === 1 ? "wound" : "wounds"}` : "";
-      const outcome = [row.incapacitated ? "Incapacitated" : row.shaken ? "Shaken" : "", wounds].filter(Boolean).join(" + ");
-      item.textContent = `${row.name} · ${row.total}${game.user.isGM ? " · " + (outcome || "No new effect") : ""}`;
-      list.append(item);
-    }
-    if (!list.childElementCount) return;
-    section.append(summary, list);
-    (html.querySelector(".swade-roll-message") ?? html).append(section);
   });
 }

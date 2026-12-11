@@ -2,7 +2,7 @@ import {MODULE_ID, attackSkill, combatActionTaken, report} from "./shared.mjs";
 import {ammoState, ammoVariant, combatProfile, commitAttack, equipmentData, firstTraitDieIsOne, powerState, shotgunDamage, usesBetterCombatAmmo, weaponRangeInput} from "./equipment.mjs";
 import {attachmentModifiers, mountParent, requiresTwoHands} from "./attachments.mjs";
 import {poweredRollChanges} from "./powered-actions.mjs";
-import {withRecoil} from "./recoil.mjs";
+import {stationaryRecoil, withRecoil} from "./recoil.mjs";
 import {damageRangeBand} from "./range-damage.mjs";
 import {parseTargetRange, rangeValues} from "./targeting-range.mjs";
 import {playWeaponSound} from "./weapon-sfx.mjs";
@@ -11,7 +11,6 @@ const title = "Suppressive Fire";
 const query = `${MODULE_ID}.suppressTargets`;
 let active = false;
 const choosing = new WeakSet();
-const moved = new WeakMap();
 const e = value => foundry.utils.escapeHTML(String(value));
 const effects = () => game.modules.get("swade-better-effects")?.api;
 const flag = message => message.getFlag(MODULE_ID, "suppression");
@@ -80,19 +79,6 @@ function sameTargets(ids) {
   return targets.size === ids.length && [...targets].every(token => ids.includes(token.id));
 }
 
-function turnOf(token) {
-  const combat = game.combat;
-  return combat?.started && combat.combatant?.token === token ? `${combat.id}:${combat.round}` : null;
-}
-
-function recoilAdjustment(source, item) {
-  const attachment = attachmentModifiers(item).recoil;
-  const edge = source.actor.items.some(entry => entry.type === "edge" &&
-    (entry.system.swid === "rock-and-roll" || /^rock\s*(?:and|&)\s*roll!?$/i.test(entry.name)));
-  const turn = edge && turnOf(source);
-  return turn && moved.get(source) !== turn ? Math.max(2, attachment) : attachment;
-}
-
 export async function suppressiveFire(actor, {weapon, rof} = {}) {
   actor ??= canvas.tokens?.controlled[0]?.actor ?? game.user.character;
   if (!canvas.ready || !actor?.isOwner || active) return;
@@ -151,6 +137,7 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
     const results = [];
     let selection = original, firstRoll, burnoutRoll;
     const visibility = game.settings.get("core", "messageMode");
+    const weaponRecoil = attachmentModifiers(item).recoil;
     try {
       for (const target of targets) {
         if (canvas.scene !== scene || canvas.level !== level || !sameTargets(selection)) return;
@@ -161,7 +148,7 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
         const opts = withRecoil({item, rof: 1, additionalMods, isRerollable: false, betterCombatRounds: 0,
           betterCombatSkipTargeting: true, sbsTargetingAction: action, title: `${title} · ${target.name}`,
           betterCombatSuppression: {point, regions, band, visibility},
-          effectFlags: [...flags]}, recoilAdjustment(source, item));
+          effectFlags: [...flags]}, mode.rof >= 2 ? stationaryRecoil(source, weaponRecoil) : weaponRecoil);
         const roll = await actor.rollSkill(skill.id, opts);
         if (!roll || canvas.scene !== scene || canvas.level !== level || !sameTargets(selection)) return;
         if (scene.tokens.get(target.id) !== target || !canSee(target)) continue;
@@ -230,11 +217,6 @@ async function chooseHits(message, data) {
 }
 
 export function installSuppression() {
-  Hooks.on("moveToken", (token, movement) => {
-    const turn = turnOf(token);
-    const {origin, destination} = movement;
-    if (turn && origin && destination && ["x", "y", "elevation"].some(key => origin[key] !== destination[key])) moved.set(token, turn);
-  });
   CONFIG.queries[query] = ({messageId}, {user}) => {
     const message = game.messages.get(messageId);
     const attack = message?.getFlag(MODULE_ID, "attack");

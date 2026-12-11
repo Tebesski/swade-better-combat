@@ -22,6 +22,19 @@ function matchesManeuver(mod, id) {
     && Number(mod.value) === maneuver.attack;
 }
 
+export function forceWildAttack(modifiers) {
+  const current = modifiers.find(mod => matchesManeuver({...mod, ignore: false}, "wildAttack"));
+  if (current) current.ignore = false;
+  else modifiers.push({label: label("wildAttack"), value: maneuvers.wildAttack.attack});
+  for (const mod of modifiers) {
+    if (matchesManeuver(mod, "desperate2") || matchesManeuver(mod, "desperate4")) mod.ignore = true;
+  }
+}
+
+export function isWildAttackModifier(mod) {
+  return !!mod && matchesManeuver(mod, "wildAttack");
+}
+
 export function hasTheDrop(modifiers) {
   return modifiers.some(mod => matchesManeuver(mod, "theDrop"));
 }
@@ -33,11 +46,18 @@ export function selectedManeuvers(roll, melee) {
   return matched.includes("desperate4") ? matched.filter(id => id !== "desperate2") : matched;
 }
 
-export function maneuverDamageModifiers(message) {
+export function maneuverDamageModifiers(message, actor) {
   const attack = message.getFlag(MODULE_ID, "attack");
   const legacy = message.flags?.["swade-better-called-shots"]?.maneuvers;
   return (attack?.maneuvers ?? legacy?.selected ?? []).filter(id => Object.hasOwn(maneuvers, id))
-    .map(id => ({label: label(id), value: maneuvers[id].damage}));
+    .flatMap(id => {
+      if (id !== "wildAttack") return [{label: label(id), value: maneuvers[id].damage}];
+      const native = actor?.statuses?.has("wild-attack") && actor.system.stats?.globalMods?.damage?.some(mod =>
+        [label(id), maneuvers[id].label].includes(mod.label));
+      if (native) return [];
+      const value = Number(actor?.getFlag?.("swade", "wildAttackDamage"));
+      return [{label: label(id), value: Number.isFinite(value) && value > 0 ? value : maneuvers[id].damage}];
+    });
 }
 
 export function registerManeuvers() {

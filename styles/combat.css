@@ -347,55 +347,6 @@
 .better-combat-weapon-sfx :is(label, file-picker) { min-width: 0; }
 .better-combat-weapon-sfx label { display: grid; gap: .2rem; }
 
-.better-combat-sfx-engine .dialog-form {
-  min-height: 0;
-}
-.better-combat-sfx-engine .dialog-content {
-  max-height: 65vh;
-  overflow: auto;
-  display: grid;
-  gap: .5rem;
-}
-.better-combat-sfx-engine :is(.better-combat-sfx-engine-list, .better-combat-sfx-engine-sounds, .better-combat-sfx-engine-body) {
-  display: grid;
-  gap: .5rem;
-  min-width: 0;
-}
-.better-combat-sfx-engine details {
-  border: 1px solid var(--color-border-light-2);
-  border-radius: .3rem;
-  min-width: 0;
-}
-.better-combat-sfx-engine summary {
-  padding: .4rem .55rem;
-  font-weight: 600;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-.better-combat-sfx-engine .better-combat-sfx-engine-body { padding: 0 .55rem .55rem; }
-.better-combat-sfx-engine label {
-  display: grid;
-  gap: .2rem;
-  min-width: 0;
-}
-.better-combat-sfx-engine :is(input, select, file-picker) { min-width: 0; }
-.better-combat-sfx-engine .better-combat-sfx-engine-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .5rem;
-}
-.better-combat-sfx-engine .better-combat-sfx-engine-inline {
-  display: flex;
-  align-items: end;
-  gap: .35rem;
-}
-.better-combat-sfx-engine .better-combat-sfx-engine-inline label { flex: 1; }
-.better-combat-sfx-engine :is([data-sfx-attack], [data-sfx-effect], [data-sfx-warning], [data-sfx-directory])[hidden] { display: none; }
-.better-combat-sfx-engine p { margin: 0; }
-.better-combat-sfx-engine .better-combat-sfx-engine-warning {
-  color: var(--color-text-warning, var(--color-text-primary));
-  overflow-wrap: anywhere;
-}
 .better-combat-attachment-row, .better-combat-slot-edit {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -650,4 +601,31 @@
 .combatant.better-combat-selected {
   outline: 2px solid var(--color-warm-2, #e8a84c);
   outline-offset: -2px;
+}
+.better-combat-extraction {
+  display: grid;
+  gap: .25rem;
+}
+
+.better-combat-extraction .flexrow,
+.better-combat-reaction-controls {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.better-combat-extraction label {
+  flex: 1;
+}
+
+.better-combat-extraction button.icon,
+.better-combat-reaction-controls button.icon {
+  flex: none;
+  width: 2rem;
+}
+
+.message-content [data-free-attack-row] + [data-free-attack-row] {
+  margin-top: .5rem;
+  padding-top: .35rem;
+  border-top: 1px solid var(--color-border-light-2);
 }

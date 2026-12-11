@@ -10,7 +10,7 @@ const windows = new WeakMap();
 
 export function canManageAmmo(item) {
   return !!(item?.isOwner && item.actor?.isOwner && usesBetterCombatAmmo(item)
-    && (whole(item.system.shots) || ammoState(item).rounds));
+    && (whole(item.system.shots) || ammoState(item).batches.length));
 }
 
 export function isAmmunitionDrop(weapon, source) {
@@ -40,7 +40,9 @@ export async function promptAmmunitionDrop(weapon, source) {
   const escape = foundry.utils.escapeHTML;
   const confirm = await DialogV2.confirm({
     window: {title: action}, classes: ["standard-form", "better-combat-ammo-window"], modal: true, rejectClose: false,
-    content: `<p>Load <strong>${count} ${count === 1 ? "round" : "rounds"}</strong> of ${escape(choice.profile.shotName ?? choice.profile.name)} into ${escape(weapon.name)}?</p>`
+    content: (choice.magazine && count === 0
+      ? `<p>Load the empty <strong>${escape(choice.profile.name)}</strong> into ${escape(weapon.name)}?</p>`
+      : `<p>Load <strong>${count} ${count === 1 ? "round" : "rounds"}</strong> of ${escape(choice.profile.shotName ?? choice.profile.name)} into ${escape(weapon.name)}?</p>`)
       + (replace ? "<p>The currently loaded ammunition will be returned to inventory.</p>" : ""),
     yes: {label: replace ? "Replace" : "Load"}, no: {label: "Cancel"}
   });
@@ -83,7 +85,7 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
       : Math.max(0, Math.min(selected?.reserve ?? 0, capacity - (topUp ? rounds : 0)));
     const fixedAmount = selected?.magazine;
     const canEject = !!(rounds || magazine);
-    const canApply = maximum > 0 && !(rounds && !profile);
+    const canApply = (!!fixedAmount || maximum > 0) && !(rounds && !profile);
     const amount = this.amount == null ? maximum : this.amount === "" ? "" : Math.min(maximum, Number(this.amount));
     this.preview = {loaded, selected, maximum, fixedAmount, canApply, canEject};
     const changes = supplySummary(selected?.profile);

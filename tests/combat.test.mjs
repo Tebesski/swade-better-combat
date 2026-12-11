@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {attackOutcome} from "../scripts/attacks.mjs";
+import {attackOutcome, attackRollShots} from "../scripts/attacks.mjs";
 import {applyAutoDamageRoll, calculateDamage, canApplyDamage, damageTargets, installDamage} from "../scripts/damage.mjs";
 import {attackUsesAmmo, firstTraitDieIsOne, powerState, damageOptions, usesBetterCombatAmmo} from "../scripts/equipment.mjs";
 import {parseReach} from "../scripts/targeting-range.mjs";
-import {calledShotFor, optionalFlag} from "../scripts/shared.mjs";
+import {automaticHits} from "../scripts/automatic-damage.mjs";
+import {MODULE_ID, calledShotFor, optionalFlag} from "../scripts/shared.mjs";
 import {CinematicAttachments} from "../scripts/attachment-cinematic.mjs";
 import {PerspectiveCamera, Vector3} from "../scripts/vendor/three-cinematic.mjs";
 
@@ -133,6 +134,51 @@ test("automatic damage returns the committed wounds even if a post-damage integr
   const token = {actor: {uuid: "test-damage", isOwner: true, type: "npc"}};
   assert.deepEqual(await applyAutoDamageRoll(message, token), applied);
   assert.deepEqual(reported, [failure.message]);
+});
+
+test("automatic damage converts a second Shaken to a Wound and records the actual change", async t => {
+  const previous = {game: globalThis.game, foundry: globalThis.foundry, CONFIG: globalThis.CONFIG, Hooks: globalThis.Hooks};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.foundry = {applications: {api: {ApplicationV2: class {}, HandlebarsApplicationMixin: base => base}},
+    utils: {randomID: () => "damage-id"}};
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}};
+  let immunity;
+  globalThis.Hooks = {call: () => true, callAll(name, ...args) {
+    if (name === "swadeBetterEffectsDamageValues") args[3].values = {
+      damage: 8, ap: 0, effectiveToughness: 6, immune: !!immunity, immunity
+    };
+  }};
+  const effects = await import("../../swade-better-effects/scripts/damage.mjs").catch(error => {
+    if (error.code === "ERR_MODULE_NOT_FOUND" && error.url?.endsWith("/swade-better-effects/scripts/damage.mjs")) return null;
+    throw error;
+  });
+  if (!effects) return t.skip("Better Effects is not installed alongside Better Combat");
+  const {applyWounds} = await import("../scripts/incapacitation.mjs");
+  globalThis.game = {user: {isGM: true}, settings: {get: () => false}, modules: new Map([
+    ["swade-better-combat", {api: {applyWounds, canApplyDamage}}],
+    ["swade-better-effects", {api: effects}]
+  ])};
+  const actor = {uuid: "Actor.qa", type: "npc", isOwner: true, effects: [], statuses: new Set(["shaken"]),
+    system: {status: {isShaken: false}, wounds: {value: 0, max: 3}}, getFlag: () => undefined,
+    async update(changes) { this.system.wounds.value = changes["system.wounds.value"]; return this; }};
+  const token = {actor};
+  const message = {inlineDamageResultId: "hit", significantRoll: {total: 8, ap: 0, isHeavyWeapon: false, options: {rollType: "damage"}},
+    getFlag: (_scope, key) => key === "context" ? {roll: []} : undefined};
+  const result = await applyAutoDamageRoll(message, token);
+  assert.equal(actor.system.wounds.value, 1);
+  assert.equal(result.state, "damaged");
+  assert.deepEqual(result.undo.wounds, {before: 0, after: 1});
+
+  actor.getFlag = (_scope, key) => key === "hardy";
+  const resisted = await applyAutoDamageRoll(message, token);
+  assert.equal(actor.system.wounds.value, 1);
+  assert.equal(resisted.state, "none");
+
+  immunity = "Heavy Armor requires a Heavy Weapon.";
+  const blocked = await applyAutoDamageRoll(message, token);
+  assert.equal(actor.system.wounds.value, 1);
+  assert.equal(blocked.state, "none");
+  assert.equal(blocked.reason, immunity);
 });
 
 test("disabled companion scopes preserve stored data without invoking Foundry's throwing flag getter", () => {
@@ -292,4 +338,37 @@ test("a multi-die attack tracks each kept die against the saved target number", 
   ]});
   roll.isCritfail = true;
   assert.equal(attackOutcome(message, {uuid: "target"}).hit, false);
+});
+
+function makeAttack() {
+  const WildDie = class { static DENOMINATION = "w"; };
+  const attack = {kind: "ranged", rof: 3, targets: [{uuid: "first", tn: 4}, {uuid: "second", tn: 4}, {uuid: "third", tn: 4}]};
+  const values = [1, 3, 8, 5];
+  const significantRoll = {total: 8, options: {rollType: "trait"}, terms: [{
+    total: 8, rolls: values.map((total, index) => ({total, dice: [
+      Object.assign(index === 3 ? new WildDie() : {}, {results: [{result: total}]})
+    ]})),
+    results: [{active: false, discarded: true}, {active: true}, {active: true}, {active: true}]
+  }]};
+  const flags = {[MODULE_ID]: {attack}};
+  const message = {significantRoll, flags, getFlag: (scope, key) => flags[scope]?.[key]};
+  return {attack, message};
+}
+
+test("RoF outcomes match kept dice, including the Wild Die replacement and an individual miss", () => {
+  const {attack, message} = makeAttack();
+  const shots = attackRollShots(message, attack);
+  assert.deepEqual(attack.targets.map(target => shots(target).map(({hit, raise}) => [hit, raise])),
+    [[[true, false]], [[false, false]], [[true, true]]]);
+  const token = uuid => ({uuid, actor: {}});
+  assert.deepEqual(automaticHits(message, attack, null, token).map(hit => [hit.token.uuid, hit.raise]),
+    [["first", false], ["third", true]]);
+  message.significantRoll.isCritfail = true;
+  message.isCritfail = false;
+  assert.equal(automaticHits(message, attack, null, token).length, 2);
+  message.isCritfail = true;
+  assert.deepEqual(automaticHits(message, attack, null, token), []);
+  attack.targets[1].accidentalHits = [1];
+  assert.deepEqual(automaticHits(message, attack, null, token).map(hit => [hit.token.uuid, hit.shot, hit.raise]),
+    [["second", 1, false]]);
 });

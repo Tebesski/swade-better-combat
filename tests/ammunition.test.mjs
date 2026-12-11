@@ -225,6 +225,22 @@ test("standalone ammunition retains its range and notes and can return an empty 
   assert.equal(ammoState(weapon).magazine, false);
 });
 
+test("compatible empty magazines can be loaded and ejected with zero rounds", async () => {
+  const {weapon, actor, stock} = inventory({reloadType: "magazine"});
+  const empty = stock("empty", 1, {charges: 0, standalone: true, destroyWhenEmpty: true});
+  const oversized = stock("oversized", 1, {charges: 0, capacity: 9, standalone: true});
+  assert.deepEqual(ammoChoices(weapon).map(choice => choice.key), [empty.id]);
+  assert.equal(await reloadAmmo(weapon, oversized.id, 0, {exact: true}), false);
+  assert.equal(await reloadAmmo(weapon, empty.id, 0, {exact: true}), true);
+  assert.equal(actor.items.has(empty.id), false);
+  assert.deepEqual([ammoState(weapon).magazine, weapon.system.currentShots], [true, 0]);
+  assert.equal(await unloadAmmo(weapon), true);
+  const returned = actor.items.get("returned-1");
+  assert.deepEqual(returned.system.charges.charges[0], {value: 0, max: 8});
+  assert.equal(returned.system.destroyWhenEmpty, true);
+  assert.equal(ammoState(weapon).magazine, false);
+});
+
 test("a legacy typed load can be unloaded after its inventory source has gone", async () => {
   const {weapon, actor} = inventory({ammo: {rounds: 3, sourceId: "removed", profile: {
     kind: "ammo", code: "shared", name: "Legacy tracer", damage: "+2"

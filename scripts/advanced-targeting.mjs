@@ -1,8 +1,8 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {isSelfRange, includeSelfTarget} from "./self-targeting.mjs";
 import {extendTargetingSchemas} from "./targeting-schema.mjs";
-import {MODULE_ID, attackSkill, wrapMethod} from "./shared.mjs";
-import {getActionKey, weaponRangeInput} from "./equipment.mjs";
+import {MODULE_ID, attackKind, wrapMethod} from "./shared.mjs";
+import {getActionKey, weaponMeleeReach, weaponRangeInput} from "./equipment.mjs";
 import {isAttachmentToggle} from "./attachments.mjs";
 import {isGearToggle} from "./gear-toggle.mjs";
 import {parseReach, parseTargetRange, rangeBand, rangeValues, reachDistance} from "./targeting-range.mjs";
@@ -13,19 +13,21 @@ import {ALIGNMENTS, TARGET_ICONS as ICONS, renderCrosshairSettings, targetAlignm
 let session;
 const usable = token => token?.actor && !token.destroyed && token.visible !== false && token.isVisible !== false
   && (!token.document.hidden || game.user.isGM);
+const boarding = actor => game.modules.get("swade-better-vehicles")?.api?.boardingPerspective?.(actor);
 
 function sourceToken(actor) {
+  const vehicle = boarding(actor)?.vehicle.object;
+  if (usable(vehicle)) return vehicle;
   const tokens = canvas.tokens.placeables.filter(token => usable(token) && (token.actor.uuid === actor?.uuid
     || (!actor?.isToken && token.document.actorId === actor?.id)));
   return tokens.find(token => token.controlled) ?? tokens.find(token => token.id === actor?.token?.id)
     ?? tokens.find(token => token === game.modules.get("swade-hud")?.api?.token) ?? tokens[0];
 }
 
-function actionRange(item, action) {
+function actionRange(item, action, kind) {
   const extra = item?.system?.actions?.additional?.[action];
   if (item?.type === "weapon") {
-    const trait = attackSkill({name: extra?.override || item.system.actions?.trait});
-    return weaponRangeInput(item, action, {includeAmmo: item.system.isRanged && (!item.system.isMelee || trait === "shooting")});
+    return weaponRangeInput(item, action, {includeAmmo: kind === "ranged"});
   }
   return extra?.range?.trim() || item?.system?.range || "";
 }
@@ -105,29 +107,34 @@ function addRangeField(root, name, value, disabled) {
   else root.append(row);
 }
 
-export function withAdvancedTargeting({actor, item, action = "formula", traitAction = false, skip = false, origin}, execute) {
+export function withAdvancedTargeting({actor, item, action = "formula", skill, traitAction = false, skip = false, origin}, execute) {
   if (skip || isAttachmentToggle(action) || isGearToggle(item, action) || !globalThis.canvas?.ready || !actor?.isOwner) return execute();
   if (item?.system.actions?.additional?.[action]?.uuid === suppressionMacroUuid) return execute();
   const originToken = origin?.parent === canvas.scene && origin.actor === item?.actor && usable(origin.object)
     ? origin.object : null;
-  const text = actionRange(item, action);
+  const kind = item?.type === "weapon" ? attackKind(item, skill, action) : null;
+  const text = actionRange(item, action, kind);
   if (item && action !== "damage" && isSelfRange(text, game.i18n.localize("SWADE.Range.Self"))) {
-    includeSelfTarget(originToken ?? sourceToken(actor), game.user.targets, ids => canvas.tokens.setTargets(ids, {mode: "replace"}));
+    const self = boarding(actor)?.crew.object ?? originToken ?? sourceToken(actor);
+    includeSelfTarget(self, game.user.targets, ids => canvas.tokens.setTargets(ids, {mode: "replace"}));
     return execute();
   }
   if (!game.settings.get(MODULE_ID, "advancedTargeting")
     || game.user.targets.size) return execute();
-  const range = requestRange(actor, text);
+  const reach = kind === "melee" ? weaponMeleeReach(item, action) : null;
+  const range = reach !== null ? {reach} : kind === "melee" ? null : requestRange(actor, text);
   const rangeText = String(text).trim().toLocaleLowerCase();
   const touch = rangeText === "touch" || rangeText === game.i18n.localize("SWADE.Range.Touch").trim().toLocaleLowerCase();
   if (!range && !touch && !traitAction && item?.type !== "weapon") return execute();
   const source = originToken ?? sourceToken(actor);
   if (!source) return execute();
   session?.cancel();
-  return selectTargets(source, range ?? (touch ? {reach: 0} : null), item).then(selected => selected ? execute() : null);
+  const authorized = () => actor.isOwner &&
+    (source.actor.isOwner || boarding(actor)?.vehicle === source.document || source === originToken);
+  return selectTargets(source, range ?? (touch ? {reach: 0} : null), item, authorized).then(selected => selected ? execute() : null);
 }
 
-function selectTargets(source, range, item) {
+function selectTargets(source, range, item, authorized) {
   return new Promise(resolve => {
     const scene = canvas.scene;
     const board = canvas.app.view;
@@ -187,7 +194,7 @@ function selectTargets(source, range, item) {
       for (const token of outlines.keys()) clearOutline(token);
       session = undefined;
       Hooks.callAll("sbsAdvancedTargeting", false);
-      if (commit && usable(source) && source.actor.isOwner) {
+      if (commit && usable(source) && authorized()) {
         canvas.tokens.setTargets(valid.map(token => token.id), {mode: "replace"});
         resolve(valid);
       } else resolve(null);
@@ -295,6 +302,7 @@ export function installAdvancedTargeting() {
       const action = getActionKey(options.item, options, null);
       const resistance = options.item?.system.actions?.additional?.[action]?.type === "resist";
       return withAdvancedTargeting({actor: this, item: options.item, action: action ?? undefined,
+        skill: method === "rollSkill" ? args[0] ?? this.items.get(trait) : undefined,
         traitAction: options.effectFlags?.some(flag => ["support", "test"].includes(flag)),
         skip: options.suppressChat || options.sbsResistance || resistance || options.betterCombatSkipTargeting},
       () => original(trait, action ? {...options, sbsTargetingAction: action} : options, ...args));

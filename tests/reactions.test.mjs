@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {extractionLimit, freeAttackReach, installReactions, movementOpportunities} from "../scripts/reactions.mjs";
+import {extractionLimit, freeAttackReach, installReactions, movementOpportunities, reactionAvailable, reactionLimit, reactionPeriod} from "../scripts/reactions.mjs";
 
 globalThis.game = {i18n: {localize: () => "Reach"}};
 
@@ -44,14 +44,41 @@ test("free attacks require an eligible reactor and Extraction recognizes both Ed
   assert.equal(extractionLimit(token("improved", 0, 1, {edges: [edge("Improved Extraction")]}).actor), 3);
 });
 
+test("the 5.4 reaction limits distinguish round, turn and distinct First Strike foes", () => {
+  const actor = token("master", 0, 1, {edges: [edge("Improved First Strike"), edge("Improved Counterattack")]}).actor;
+  assert.equal(reactionLimit(actor, "first"), 3);
+  assert.equal(reactionLimit(actor, "counter"), 3);
+  assert.equal(reactionLimit(token("fighter", 0, 1, {edges: [edge("First Strike"), edge("Counterattack")]}).actor, "first"), 1);
+  const combat = {round: 2, started: true, combatant: {id: "a"}};
+  assert.equal(reactionPeriod(combat, "first", 1), "2");
+  assert.equal(reactionPeriod(combat, "first", 3), "2:a");
+  assert.equal(reactionPeriod(combat, "counter", 1), "2:a");
+  assert.equal(reactionPeriod(combat, "withdrawal", 1), "2");
+  assert.equal(reactionPeriod({...combat, system: {awaitingNextRound: true}}, "counter", 1), null);
+
+  const log = {events: [{period: "2:a", kind: "first", target: "foe", id: "one"},
+    {period: "2:a", kind: "counter", target: "foe", id: "two"}]};
+  assert.equal(reactionAvailable(log, {period: "2:a", kind: "first", target: "foe"}, "three", 3), false);
+  assert.equal(reactionAvailable(log, {period: "2:a", kind: "first", target: "other"}, "three", 3), true);
+  assert.equal(reactionAvailable(log, {period: "2:a", kind: "counter", target: "foe"}, "three", 1), false);
+  assert.equal(reactionAvailable(log, {period: "2:b", kind: "counter", target: "foe"}, "three", 1), true);
+  assert.equal(reactionAvailable(log, {period: "2:b", kind: "counter", target: "foe"}, "two", 3), false);
+  const withdrawal = {period: "2", kind: "withdrawal", target: "foe"};
+  const reacted = {events: [{...withdrawal, id: "first-withdrawal"}]};
+  assert.equal(reactionAvailable(reacted, withdrawal, "first-withdrawal", 1), false);
+  assert.equal(reactionAvailable(reacted, withdrawal, "second-withdrawal", 1), true);
+});
+
 test("Reach and Reach+N extend withdrawal and First Strike beyond adjacency, including a powered range override", () => {
   const gridded = {grid: {size: 100, distance: 1, getCenterPoint: x => x, measurePath: ([a, b]) => ({distance: Math.abs(a - b)})}};
   const onGrid = value => ({...value, parent: gridded, getOccupiedGridSpaceOffsets(position) {
     return [Math.round((position.x ?? this.x) / 100)];
   }});
   const mover = onGrid(token("mover", 100, 1));
-  for (const [range, spaces] of [["", 1], ["Reach", 2], ["Reach+1", 3], ["Reach+2", 4]]) {
-    const weapon = {...sword, system: {...sword.system, range}};
+  for (const [range, spaces, tag] of [["", 1], ["Reach", 2], ["Reach+1", 3], ["Reach+2", 4],
+    ["", 2, "reach"], ["3/6/12", 3, "reach-1"], ["Reach", 4, "reach-2"]]) {
+    const weapon = {...sword, system: {...sword.system, range},
+      flags: {"swade-better-effects": {tags: tag ? [tag] : []}}};
     const reactor = onGrid(token("reactor", 0, -1, {weapons: [weapon], edges: [edge("First Strike")]}));
     assert.equal(freeAttackReach(reactor), spaces);
     const boundary = {x: spaces * 100, y: 0}, beyond = {x: boundary.x + 100, y: 0};
@@ -134,6 +161,8 @@ test("Counterattack posts only when both tokens can participate in the encounter
   Object.assign(game, {user: gm, users: {activeGM: gm}, settings: {get: () => true}, modules: new Map()});
   const attacker = token("attacker", 0, 1);
   const defender = token("defender", 100, -1, {weapons: [sword], edges: [edge("Counterattack")]});
+  const combat = {id: "encounter", started: true, round: 1, combatant: {id: "turn"}};
+  for (const participant of [attacker, defender]) participant.combatant.parent = combat;
   const docs = new Map([[attacker.uuid, attacker], [defender.uuid, defender]]);
   globalThis.foundry = {utils: {escapeHTML: value => value, fromUuidSync: uuid => docs.get(uuid)}};
   globalThis.ChatMessage = {create: async data => posts.push(data)};
@@ -155,7 +184,37 @@ test("Counterattack posts only when both tokens can participate in the encounter
     participant.combatant = combatant;
   }
   assert.equal(posts.length, 0);
+  combat.started = false;
+  await miss();
+  assert.equal(posts.length, 0);
+  combat.started = true;
   await miss();
   assert.equal(posts.length, 1);
   assert.match(posts[0].content, /Counterattack/);
+});
+
+test("a movement chain batches repeat callbacks but starts a fresh card in a new round", async () => {
+  const hooks = {}, posts = [];
+  globalThis.Hooks = {on: (event, handler) => { hooks[event] = handler; }};
+  globalThis.CONFIG = {queries: {}, Token: {movement: {actions: {}}}};
+  const gm = {id: "gm", isGM: true};
+  Object.assign(game, {user: gm, users: {activeGM: gm}, settings: {get: () => true}});
+  const mover = token("moving-foe", 0, 1);
+  const reactor = token("reacting-guard", 0, -1, {weapons: [sword]});
+  const combat = {id: "combat", round: 1, started: true, combatant: {id: "turn"}};
+  combat.combatants = [mover.combatant, reactor.combatant];
+  for (const participant of [mover, reactor]) Object.assign(participant.combatant, {parent: combat, token: participant});
+  globalThis.ChatMessage = {create: async data => {
+    posts.push(data);
+    return {getFlag: (scope, key) => data.flags[scope][key]};
+  }};
+  globalThis.foundry = {utils: {escapeHTML: value => value}};
+  installReactions();
+  const move = {method: "dragging", id: "same-movement-id", origin: {x: 0, y: 0},
+    passed: {waypoints: [{x: 500, y: 0}]}};
+  await hooks.moveToken(mover, move, {}, gm);
+  await hooks.moveToken(mover, move, {}, gm);
+  combat.round = 2;
+  await hooks.moveToken(mover, move, {}, gm);
+  assert.deepEqual(posts.map(post => post.flags["swade-better-combat"].freeAttackOffer[0].period), ["1", "2"]);
 });

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {suppressionCosts, suppressionModes, suppressionOutcome, supportsSuppression} from "../scripts/suppressive-fire.mjs";
+import {automaticHits} from "../scripts/automatic-damage.mjs";
+import {MODULE_ID} from "../scripts/shared.mjs";
 import {wallIntersection} from "../scripts/targeting-laser.mjs";
 
 test("suppression uses configured RoF consumption and supports a revolver opt-in", () => {
@@ -20,6 +22,14 @@ test("suppression uses configured RoF consumption and supports a revolver opt-in
 test("suppression resolves each ordinary trait result and critical failure", () => {
   assert.deepEqual([3, 4, 7, 8].map(total => suppressionOutcome(total, false)), ["miss", "success", "success", "raise"]);
   assert.equal(suppressionOutcome(14, true), "miss");
+});
+
+test("automatic suppression damage uses only the selected casualties", () => {
+  const suppression = {selected: ["c"], results: [{uuid: "a", outcome: "miss"}, {uuid: "b", outcome: "success"},
+    {uuid: "c", outcome: "raise"}, {uuid: "d", outcome: "raise"}]};
+  const attack = {kind: "ranged", suppression: true};
+  const hits = automaticHits({flags: {[MODULE_ID]: {suppression}}}, attack, null, uuid => ({uuid, actor: {}}));
+  assert.deepEqual(hits.map(hit => [hit.token.uuid, hit.raise]), [["c", false]]);
 });
 
 test("suppression keeps each configured firing mode, including modes with the same RoF", () => {

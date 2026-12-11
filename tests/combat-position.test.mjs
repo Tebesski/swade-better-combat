@@ -108,6 +108,13 @@ test("bystanders replace only their assigned missed shots and preserve the other
   assert.deepEqual(attackOutcome(message, {uuid: "first"}).shots.map(result => result.shot), [0]);
 });
 
+test("an out-of-reach melee target does not take a hit from the same roll as an in-reach target", () => {
+  const attack = {kind: "melee", meleeReach: 2, targets: [{uuid: "near", tn: 5}, {uuid: "far", tn: 5, outOfReach: true}]};
+  const message = {significantRoll: {total: 12, terms: []}, getFlag: (_module, flag) => flag === "attack" ? attack : undefined};
+  assert.equal(attackOutcome(message, {uuid: "near"}).raise, true);
+  assert.deepEqual(attackOutcome(message, {uuid: "far"}), {hit: false, raise: false, shots: []});
+});
+
 test("ranged engagement creates the standard Vulnerable status through the next turn start", async () => {
   const previous = globalThis.CONFIG;
   try {

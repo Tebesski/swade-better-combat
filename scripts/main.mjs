@@ -1,11 +1,11 @@
 import {MODULE_ID, combatActionTaken} from "./shared.mjs";
 import {installAdvancedTargeting, registerAdvancedTargeting, withAdvancedTargeting} from "./advanced-targeting.mjs";
-import {installAttacks, attackOutcome, attackSource, copyAttackSource, damageProfiles, renderAttack, rollAdjustment, rollAttackDamage, spendStationResources, weaponDamageFormula} from "./attacks.mjs";
+import {installAttacks, attackOutcome, attackRollShots, attackSource, copyAttackSource, damageProfiles, renderAttack, rollAdjustment, rollAttackDamage, spendStationResources, weaponDamageFormula} from "./attacks.mjs";
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
 import {maneuverDamageModifiers, registerManeuvers} from "./maneuvers.mjs";
 import {ammoChoices, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
-  isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponRangeInput,
+  isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reachFromFlags, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponMeleeReach, weaponRangeInput,
   withInventory} from "./equipment.mjs";
 import {canManageAmmo, isAmmunitionDrop, promptAmmunitionDrop} from "./ammunition-manager.mjs";
 import {manageEquipment, openReload, renderEquipment} from "./equipment-ui.mjs";
@@ -24,8 +24,6 @@ import {bindAttachmentPreload, canDropAttachment, canManageAttachments, openAtta
 import {editAttachmentEffect, installAttachmentEffectGuards} from "./attachment-effects.mjs";
 import {registerAttachmentEffectLinks} from "./attachment-effect-links.mjs";
 import {registerWeaponSounds} from "./weapon-sfx.mjs";
-import {registerSfxEngine} from "./sfx-engine-settings.mjs";
-import {installSfxEngine, setSfxEngineRules} from "./sfx-engine.mjs";
 import {installAutomaticDamage, registerAutomaticDamage} from "./automatic-damage.mjs";
 import {installLegacyCombat} from "./legacy-combat.mjs";
 import {armorDefenseFor, installArmorCharges, spendArmorForDamage, waitForHitArmor} from "./armor-charges.mjs";
@@ -43,12 +41,13 @@ import {installBookGear} from "./book-gear.mjs";
 import {registerCompendiumFolders} from "./compendium-folders.mjs";
 import {installProneMovement, waitForStanding} from "./combat-positions.mjs";
 import {installBystanders, registerBystanders} from "./bystanders.mjs";
+import {endBerserk, installBerserk} from "./berserk.mjs";
+import {installRecoilTracking} from "./recoil.mjs";
 
 Hooks.once("init", () => {
   registerAdvancedTargeting();
   registerIllumination();
   registerWeaponSounds();
-  registerSfxEngine(setSfxEngineRules);
   registerAutomaticDamage();
   registerAmmunition();
   registerAttachmentType();
@@ -74,6 +73,7 @@ Hooks.once("setup", () => {
   installGearToggles();
   installIllumination();
   installAttacks(openReload);
+  installRecoilTracking();
   installReactions();
   installAdvancedTargeting();
   installDamage();
@@ -88,20 +88,20 @@ Hooks.once("setup", () => {
   installEncounterSelection();
   installProneMovement();
   installBystanders();
-  installSfxEngine();
+  installBerserk();
   installAutomaticDamage();
   installBookGear();
   Hooks.on("renderApplicationV2", renderEquipment);
   Hooks.on("renderChatMessageHTML", renderAttack);
   Hooks.on("renderChatMessageHTML", renderAmmunitionNote);
   Hooks.on("swadeBetterEffectsAutomaticFlags", (item, flags) => flags.push(...attachmentFlags(item)));
-  game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, copyAttackSource, attackOutcome, attackSource,
+  game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, copyAttackSource, attackOutcome, attackRollShots, attackSource,
     rollAdjustment, rollAttackDamage, spendStationResources, maneuverDamageModifiers, damageProfiles, damageOptions, weaponDamageFormula, bonusDamageFormula, calculateDamage, damageTargets,
     resolveMessageDamage, damageBreakdown, ammunitionNote, canApplyDamage, applyWounds, canManageAmmo, isAmmunitionSupply,
     isAmmunitionDrop, promptAmmunitionDrop, isMagazineShotDrop, promptMagazineShotDrop, canUnloadMagazine, unloadMagazineShots,
     loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, chassisCarryMultiplier, loadedChargeInfo, canManageCharge, openChargeManager, openSupplyView,
     manageEquipment, canManageAttachments, openAttachments, bindAttachmentPreload, canDropAttachment, promptInstallAttachment, requiresTwoHands,
-    editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, weaponRangeInput,
+    editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, reachFromFlags, weaponMeleeReach, weaponRangeInput,
     poweredEquipment: Object.freeze({chassisConfig, chassisMod, chassisOperating, attachedItems, attachmentEnabled, withInventory, combatActionTaken}),
     async libraryActions() {
       const pack = game.packs.get(MODULE_ID + ".actions");
@@ -112,5 +112,6 @@ Hooks.once("setup", () => {
       await waitForIncapacitation(actor);
       await waitForStanding(actor);
     },
+    endBerserk,
     armorDefenseFor, spendArmorForDamage, waitForHitArmor, canRecoverShaken, runStunChargeMacro, stunAfterDamage, poweredAfterDamage});
 });

@@ -277,7 +277,7 @@ export async function applyWounds(actor, token, incoming, {gritty = false, locat
     const sfx = message && {messageId: message.id, targetUuid: token?.uuid, rollFlags: context?.roll};
     if (result.value !== value) {
       const updated = await actor.update({"system.wounds.value": result.value}, sfx && {betterCombatSfx: sfx});
-      if (!updated || actor.system.wounds.value <= value)
+      if (!updated || actor.system.wounds.value !== result.value)
         throw new Error(`Foundry or another module prevented the Wound update for ${actor.name}.`);
     }
     const woundsAdded = actor.system.wounds.value - value;

@@ -1,4 +1,4 @@
-import {MODULE_ID, combatActionTaken, report, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, attackSkill, combatActionTaken, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
 import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent} from "./attachments.mjs";
 import {chassisConfig, chassisExpiry, chassisMod, chassisOperating, chassisPowerUnit} from "./chassis.mjs";
 import {playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
@@ -7,6 +7,7 @@ import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} fr
 import {shotgunDefaults, supplyDamageOverride} from "./range-damage.mjs";
 import {applyShotToMagazine, magazineNames, shotOverrides} from "./magazine-profile.mjs";
 import {ChargeDeadlines} from "./charge-deadlines.mjs";
+import {parseReach} from "./targeting-range.mjs";
 
 export const equipmentData = item => item?.getFlag?.(MODULE_ID, "equipment") ?? {};
 export function shotgunDamage(item) {
@@ -67,7 +68,42 @@ export function weaponRangeInput(item, action, {includeAmmo = true} = {}) {
   const range = extra?.range?.trim() || item?.system?.range || "";
   const rules = powerState(item, action, "attack").rules;
   const powered = rules?.length ? poweredRollChanges(rules).range : "";
-  return powered || (includeAmmo && loadedAmmoRange(item, range)) || range;
+  const effective = powered || (includeAmmo && loadedAmmoRange(item, range)) || range;
+  const trait = extra?.override || item?.system?.actions?.trait;
+  return item?.type === "weapon" && hasCombatEdge(item.actor, "brute") &&
+    attackSkill({name: trait}, {includeAthletics: true}) === "athletics" ? bruteThrowRange(effective) : effective;
+}
+
+export function reachFromFlags(flags) {
+  let reach = null;
+  for (const flag of flags) {
+    const match = /^reach(?:-(\d+))?$/i.exec(String(flag).trim());
+    if (!match) continue;
+    const extension = Number(match[1] ?? 0) + 1;
+    if (Number.isSafeInteger(extension + 1)) reach = Math.max(reach ?? 0, extension);
+  }
+  return reach;
+}
+
+export function weaponMeleeReach(item, action = "formula") {
+  if (item?.type !== "weapon") return null;
+  const scope = "swade-better-effects";
+  const stored = item.flags?.[scope];
+  const tags = input => (Array.isArray(input) ? input : String(input ?? "").split(","))
+    .map(flag => String(flag).trim().toLowerCase());
+  const excluded = tags(stored?.excludedTags);
+  const flags = globalThis.game?.modules?.get(scope)?.api?.getFlags?.(item)
+    ?? tags(stored?.tags).filter(flag => !excluded.includes(flag));
+  // Reach is the extension beyond the adjacent space. Legacy Range text
+  // remains the fallback, including action-specific and powered ranges.
+  return reachFromFlags(flags) ?? parseReach(weaponRangeInput(item, action, {includeAmmo: false}), globalThis.game?.i18n?.localize("SWADE.Reach"));
+}
+
+export function bruteThrowRange(range) {
+  const bands = ammoRangeBands(range);
+  if (!bands) return range;
+  const short = bands.short + 1;
+  return [short, short * 2, short * 4].join("/");
 }
 export const whole = value => Math.max(0, Math.trunc(Number(value) || 0));
 export const SUCCESSFUL_ATTACK = "successful-attack";
@@ -683,8 +719,8 @@ export async function commitStock(actor, updates, returned, removed, errorMessag
 function magazineChoice(source, charge, limit, includeBlocked = false) {
   const quantity = whole(source.system.quantity), rounds = whole(charge.value);
   const capacity = whole(charge.max), exceedsLimit = Math.max(capacity, rounds) > limit;
-  if (!quantity || !rounds || exceedsLimit && !includeBlocked) return null;
-  const profile = applyShotToMagazine(supplyProfile(source, {legacy: true}), magazineShot(source));
+  if (!quantity || !capacity || exceedsLimit && !includeBlocked) return null;
+  const profile = applyShotToMagazine(supplyProfile(source, {legacy: true}), rounds ? magazineShot(source) : null);
   return {key: source.id, variant: ammoVariant(profile), profile, sources: [source], reserve: rounds * quantity,
     rounds, capacity, quantity, magazine: true, ...(exceedsLimit && {exceedsLimit: true})};
 }
@@ -722,7 +758,6 @@ function stockUpdates(item) {
 
   function returnMagazine(batch, excludedSourceId) {
     if (batch.itemData && batch.profile.shotVariant) {
-      if (!batch.rounds && batch.profile.destroyWhenEmpty !== false) return;
       const data = structuredClone(batch.itemData);
       data.system.quantity = 1;
       data.system.charges.charges[0].value = batch.rounds;
@@ -760,7 +795,9 @@ function stockUpdates(item) {
         returns.set(Symbol(), filled);
       }
     }
-    let returnEmpty = !batch.rounds && batch.profile.destroyWhenEmpty === false;
+    // Destroy-on-empty is handled when the last round is fired. A magazine
+    // still present in the weapon can always be returned to inventory.
+    let returnEmpty = !batch.rounds;
     while (remaining || returnEmpty) {
       returnEmpty = false;
       const rounds = Math.min(remaining, capacity);
@@ -837,7 +874,8 @@ export function ammoLoadPlan(item, sourceId, requested = Infinity, expected = {}
   const same = !choice.magazine && !state.magazine && loaded.variant === choice.variant;
   const current = same ? state.rounds : 0;
   const count = choice.magazine ? choice.rounds : Math.min(capacity - current, choice.reserve, requested);
-  if (!Number.isSafeInteger(count) || count <= 0 || (expected.exact && count !== requested)) return null;
+  if (!Number.isSafeInteger(count) || count < 0 || (!choice.magazine && count === 0)
+    || (expected.exact && count !== requested)) return null;
   return {choice, state, loaded, same, count};
 }
 
@@ -880,7 +918,7 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
       stock.change(source, -1);
       await stock.commit([{rounds: count, profile: choice.profile, sourceId, magazine: true, itemData: inventorySnapshot(source)}]);
       void playWeaponSound(item, "reload");
-      combatActionTaken(item.actor, {item});
+      combatActionTaken(item.actor, {item, action: "Reload"});
       return true;
     }
     const batches = same ? [...state.batches] : [];
@@ -897,7 +935,7 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
     }
     await stock.commit(batches);
     void playWeaponSound(item, "reload");
-    combatActionTaken(item.actor, {item});
+    combatActionTaken(item.actor, {item, action: "Reload"});
     return true;
   });
 }
@@ -913,7 +951,7 @@ export async function unloadAmmo(item, {amount = Infinity, discardUntyped = fals
     const stock = stockUpdates(item);
     if (state.profile) stock.returnAmmo(taken);
     await stock.commit(remaining);
-    combatActionTaken(item.actor, {item});
+    combatActionTaken(item.actor, {item, action: "Unload"});
     return true;
   });
 }
@@ -1032,7 +1070,8 @@ export async function servicePack(item, operation, sourceId, expectedPackId) {
     if (pack && (remove || install)) playPoweredSounds(matchingRules(pack.profile), "soundUncharge");
     if (source || operation === "recharge") playPoweredSounds(matchingRules(update[path("equipment.pack")].profile), "soundCharge");
     if (source) void globalThis.game?.modules?.get("swade-grid-inventory")?.api?.playSound?.(source, "equip");
-    combatActionTaken(item.actor, {item});
+    const action = install ? "Install charge" : operation === "recharge" ? "Recharge" : "Remove charge";
+    combatActionTaken(item.actor, {item, action});
     return true;
   });
 }

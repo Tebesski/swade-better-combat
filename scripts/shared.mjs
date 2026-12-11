@@ -1,5 +1,9 @@
 export const MODULE_ID = "swade-better-combat";
 
+const slug = value => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+export const hasCombatEdge = (actor, id) => actor?.itemTypes?.edge?.some(item =>
+  [slug(item.name), slug(item.system.swid)].includes(id)) ?? false;
+
 export function combatActionTaken(actor, detail) {
   globalThis.Hooks?.callAll?.("swadeBetterCombatActionTaken", actor, detail);
 }
@@ -43,6 +47,13 @@ export function attackSkill(skill, {includeAthletics = false} = {}) {
   return types.find(key => name === key || name === game.i18n.localize(
     "SWADE.Skills." + key[0].toUpperCase() + key.slice(1)
   ).toLowerCase());
+}
+
+export function attackKind(item, skill, action) {
+  if (item.type === "power") return "ranged";
+  const trait = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
+  const kind = attackSkill(skill, {includeAthletics: true}) ?? attackSkill({name: trait}, {includeAthletics: true});
+  return (item.system.isMelee && !item.system.isRanged) || kind === "fighting" ? "melee" : "ranged";
 }
 
 export function isOffensive(item, action) {

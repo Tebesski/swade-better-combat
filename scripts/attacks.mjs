@@ -1,7 +1,7 @@
-import {MODULE_ID, attackSkill, calledShotFor, isOffensive, report, tokensFor, wrapMethod} from "./shared.mjs";
-import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, powerState, shotgunDamage, spendPower, spendPoweredRoll, usesBetterCombatAmmo, weaponRangeInput, withItemAction} from "./equipment.mjs";
-import {parseTargetRange, rangeValues} from "./targeting-range.mjs";
-import {hasTheDrop, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
+import {MODULE_ID, attackKind, attackSkill, calledShotFor, isOffensive, report, tokensFor, wrapMethod} from "./shared.mjs";
+import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, powerState, shotgunDamage, spendPower, spendPoweredRoll, usesBetterCombatAmmo, weaponMeleeReach, weaponRangeInput, withItemAction} from "./equipment.mjs";
+import {parseTargetRange, rangeValues, reachDistance} from "./targeting-range.mjs";
+import {forceWildAttack, hasTheDrop, isWildAttackModifier, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
 import {playAttackSound, playWeaponSound, prepareAttackSound} from "./weapon-sfx.mjs";
 import {attachmentModifiers, isAttachmentToggle, mountParent} from "./attachments.mjs";
 import {toggleAttachment} from "./attachment-toggle.mjs";
@@ -16,13 +16,29 @@ import {suppressiveFire} from "./suppressive-fire.mjs";
 import {poweredDamageFormula, poweredRollChanges} from "./powered-actions.mjs";
 import {runPoweredBehaviors} from "./powered-outcomes.mjs";
 import {t} from "./i18n.mjs";
-import {adjustRecoil, withRecoil} from "./recoil.mjs";
+import {adjustRecoil, stationaryRecoil, withRecoil} from "./recoil.mjs";
 import {measuredRangeBand, rangedDamageFormula} from "./range-damage.mjs";
 import {defenderWeaponCount, isArmedForMelee, wieldsTwoMeleeWeapons} from "./melee-advantages.mjs";
-import {exposeRangedAttacker, hasCombatEdge, weaponPosition} from "./combat-positions.mjs";
+import {actingToken, exposeRangedAttacker, hasCombatEdge, weaponPosition} from "./combat-positions.mjs";
 import {assignedSkillDice, attackDice, replacedSkillDie} from "./bystanders.mjs";
+import {verifyFreeAttack} from "./reactions.mjs";
 
 const sources = new WeakMap();
+function fantasyRange(actor, modifiers) {
+  const api = game.modules?.get("swade-better-setting")?.api;
+  if (!api?.fantasyRangeRelief) return;
+  const catalog = CONFIG.SWADE.rollModifiers.range.modifiers;
+  const labels = new Set(Object.values(catalog).flatMap(modifier => [modifier.label, localize(modifier.label)]));
+  api.fantasyRangeRelief(actor, modifiers, labels);
+}
+function fantasyGangUp(target, modifiers) {
+  const amount = game.modules?.get("swade-better-setting")?.api?.fantasyGangUpRelief?.(target?.actor) ?? 0;
+  if (!amount) return;
+  const label = localize("SWADE.GangUp");
+  for (const modifier of modifiers) {
+    if (localize(modifier.label) === label && Number(modifier.value) > 0) modifier.value = Math.max(0, Number(modifier.value) - amount);
+  }
+}
 const defaultsByItem = new WeakMap();
 const checkingTargets = new WeakSet();
 const openRolls = new WeakSet();
@@ -77,13 +93,6 @@ export function damageProfiles(message) {
 export function copyAttackSource(term, roll) {
   const source = sources.get(term);
   if (source && roll.terms[0]) sources.set(roll.terms[0], source);
-}
-
-function attackKind(item, skill, action) {
-  if (item.type === "power") return "ranged";
-  const trait = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
-  const kind = attackSkill(skill) ?? attackSkill({name: trait});
-  return (item.system.isMelee && !item.system.isRanged) || kind === "fighting" ? "melee" : "ranged";
 }
 
 function usesTouchAttack(item, action, options) {
@@ -170,6 +179,8 @@ function meleeAdvantages(actor, item, selectedTargets, modifiers) {
 }
 
 function captureTrait(actor, skill, roll, modifiers, options) {
+  const freeAttack = options.betterCombatFreeAttack;
+  if (freeAttack) roll.options.betterCombatFreeAttack = freeAttack;
   adjustRecoil(modifiers, options.betterCombatRecoil);
   if (options.betterCombatIgnoreImprovised) {
     for (let i = modifiers.length - 1; i >= 0; i--) if (/improvised/i.test(modifiers[i].label) && Number(modifiers[i].value) < 0)
@@ -205,13 +216,19 @@ function captureTrait(actor, skill, roll, modifiers, options) {
   const trait = item?.system.actions?.additional?.[action]?.override || item?.system.actions?.trait;
   const skillId = attackSkill(skill, {includeAthletics: true})
     ?? (skill?.system?.swid === "unskilled-attempt" ? attackSkill({name: trait}, {includeAthletics: true}) : undefined);
-  const advantages = kind === "melee" && skillId === "fighting" && selectedTargets.length && !options.sbeRequest
+  if (kind === "ranged") fantasyRange(actor, modifiers);
+  if (kind === "melee") fantasyGangUp(defaults?.target ?? selectedTargets[0], modifiers);
+  const berserk = !freeAttack && kind === "melee" && actor.statuses.has("berserk") &&
+    !options.sbeRequest && !options.sbeOpposition && !options.sbeResponse && !options.sbeLingeringSource &&
+    !["support", "test"].some(flag => options.effectFlags?.includes(flag));
+  if (berserk) forceWildAttack(modifiers);
+  const advantages = !freeAttack && kind === "melee" && skillId === "fighting" && selectedTargets.length && !options.sbeRequest
     && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance && !options.sbeLingeringSource
     && !["support", "test"].some(flag => options.effectFlags?.includes(flag))
     ? meleeAdvantages(actor, item, selectedTargets, modifiers) : [];
   if (rawFighting) {
     if (selectedTargets.length) sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, kind: "melee", fighting: true, reactionOnly: true,
-      sourceTokenUuid, profiles: [], native: [], selectedTargets, advantages});
+      sourceTokenUuid, profiles: [], native: [], selectedTargets, advantages, berserk});
     return;
   }
   const event = kind ? "attack" : "action";
@@ -221,7 +238,9 @@ function captureTrait(actor, skill, roll, modifiers, options) {
   const ammo = includeAmmo ? profiles.find(profile => profile.kind === "ammo") : null;
   const defaultMods = defaults ? new Set([...defaults.additional, ...Object.values(defaults.best)]) : null;
   const native = defaultMods ? modifiers.filter(mod => defaultMods.has(mod)) : [];
-  sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, item, action, kind, profiles, defaults, native,
+  sources.set(roll.terms[0], {id: foundry.utils.randomID(), actor, item, action, kind, profiles, defaults, native, freeAttack,
+    berserk, meleeReach: kind === "melee" ? weaponMeleeReach(item, action) : null,
+    reactionPosition: options.betterCombatReactionPosition, fantasyDoubleShot: options.fantasyDoubleShot,
     sound: kind && item?.type === "weapon" ? prepareAttackSound(item, action, options.rof, kind) : undefined,
     selectedTargets: kind ? selectedTargets : [], sourceTokenUuid, fighting: skillId === "fighting", skillId, advantages,
     vulnerable: options.betterCombatVulnerable,
@@ -238,7 +257,7 @@ function captureTrait(actor, skill, roll, modifiers, options) {
 }
 
 function targetNumbers(source, roll, maneuvers) {
-  const {defaults, native, item, kind} = source;
+  const {defaults, native, item, kind, meleeReach} = source;
   if (!source.selectedTargets.length) return [];
   const available = [...roll.modifiers];
   const applied = native.map(candidate => {
@@ -251,6 +270,8 @@ function targetNumbers(source, roll, maneuvers) {
   const applyVision = vision && roll.modifiers.some(mod => !mod.ignore && compareMods(mod, vision.modifier));
   const advantages = source.advantages.filter(rule => !rule.excludesDrop || !maneuvers.includes("theDrop"))
     .map(rule => ({...rule, applied: rule.primary && roll.modifiers.some(mod => !mod.ignore && compareMods(mod, rule))}));
+  const origin = defaults?.source ?? resolve(source.sourceTokenUuid);
+  const footprints = meleeReach != null ? new WeakMap() : undefined;
   return source.selectedTargets.map(token => {
     let adjustment = included;
     if (defaults && defaults.target?.uuid !== token.uuid) {
@@ -267,19 +288,26 @@ function targetNumbers(source, roll, maneuvers) {
         .filter(([key]) => key !== "bestIllumination" || !source.automaticIllumination)
         .map(([, mod]) => mod).filter(Boolean);
       const candidates = [...current.additionalMods, ...best];
+      if (kind === "ranged") fantasyRange(source.actor, candidates);
+      if (kind === "melee") fantasyGangUp(token, candidates);
       game.modules?.get("swade-better-effects")?.api?.filterSuppressedModifiers?.(source.actor, candidates);
       adjustment = sumMods(candidates
         .filter(mod => !mod.ignore && !ignored.includes(localize(mod.label))));
     }
-    const base = kind === "melee" ? Number(token.actor.system.stats?.parry?.value ?? 4) : 4;
-    const band = kind === "ranged" ? measuredRangeBand(defaults?.source ?? resolve(source.sourceTokenUuid), token, source.ranges) : undefined;
+    const fantasy = game.modules?.get("swade-better-setting")?.api;
+    const useParry = kind === "melee" || kind === "ranged" && fantasy?.fantasyMissileParry?.(token, origin, item);
+    const parry = useParry ? fantasy?.fantasyParry?.(token, reachDistance) ?? 0 : 0;
+    const base = useParry ? Number(token.actor.system.stats?.parry?.value ?? 4) + parry : 4;
+    const band = kind === "ranged" ? measuredRangeBand(origin, token, source.ranges) : undefined;
+    const distance = footprints && origin ? reachDistance(origin, token, undefined, source.reactionPosition, footprints) : undefined;
+    const outOfReach = Number.isFinite(distance) && distance > meleeReach + 1;
     const equipmentAdjustment = advantages.reduce((total, rule) => {
       const targetBonus = (!rule.primary || rule.applied) && rule.targets.has(token.uuid);
       return total + (Number(rule.applied) - Number(targetBonus)) * rule.value;
     }, 0);
     return {uuid: token.uuid, name: token.name, tn: base + included - adjustment
       + equipmentAdjustment - (applyVision ? vision.targets.get(token.uuid) ?? 0 : 0),
-      ...(band ? {band} : {})};
+      ...(band ? {band} : {}), ...(outOfReach ? {outOfReach} : {})};
   });
 }
 
@@ -316,6 +344,7 @@ export function attackHitEvaluator(message, data) {
   const critical = message.isCritfail ?? roll?.isCritfail;
   const shotsFor = attackRollShots(message, data, {skillIndices: true});
   return (row, adjustment = 0, tn = row?.tn) => {
+    if (row?.outOfReach) return [];
     if (row?.accidentalHits?.length)
       return row.accidentalHits.map(shot => ({shot, skillShot: shot, hit: true, raise: false}));
     if (!Number.isFinite(tn) || critical) return [];
@@ -359,6 +388,22 @@ export function successfulAttack(attack, roll, data = {}) {
 
 export function installAttacks(openReload) {
   Hooks.on("renderApplicationV2", (app, root) => {
+    if (app instanceof game.swade.RollDialog && sources.get(app.ctx.roll.terms[0])?.berserk) {
+      const index = app.modifiers.findIndex(isWildAttackModifier);
+      const checkbox = root.querySelector(`input[name="modifiers.${index}.active"]`);
+      if (checkbox) {
+        checkbox.setAttribute("aria-disabled", "true");
+        checkbox.addEventListener("click", event => event.preventDefault());
+      }
+    }
+    if (app instanceof game.swade.RollDialog && app.ctx.roll.options.betterCombatFreeAttack) {
+      const map = root.querySelector('input[name="map"][value="0"]');
+      if (map) {
+        map.checked = true;
+        map.closest("fieldset").style.display = "none";
+      }
+      for (const control of root.querySelectorAll('.presets, button.submit-roll[name="extra"]')) control.style.display = "none";
+    }
     if (app instanceof game.swade.RollDialog && suppressionTerms.has(app.ctx.roll.terms[0])) {
       // The combined card uses the world's selected roll mode for every target.
       const mode = root.querySelector("#messageMode");
@@ -405,10 +450,14 @@ export function installAttacks(openReload) {
       }
       const skill = method === "rollSkill" ? args[0] ?? this.items.get(trait) : null;
       const kind = !resistance && isOffensive(item, action) ? attackKind(item, skill, action) : null;
-      if (item.type === "weapon" && kind === "ranged" && options.rof > 1) {
-        const traitName = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
-        if ((attackSkill(skill) ?? attackSkill({name: traitName})) === "shooting")
-          options = withRecoil(options, attachmentModifiers(item).recoil, item.system.actions?.additional?.[action]);
+      const weaponAction = item.system.actions?.additional?.[action];
+      const rof = Number(options.rof ?? weaponAction?.dice);
+      if (item.type === "weapon" && kind === "ranged" && rof > 1) {
+        const traitName = weaponAction?.override || item.system.actions?.trait;
+        if ((attackSkill(skill) ?? attackSkill({name: traitName})) === "shooting") {
+          const source = actingToken(this);
+          options = withRecoil({...options, rof}, stationaryRecoil(source, attachmentModifiers(item).recoil), weaponAction);
+        }
       }
       const event = kind ? "attack" : "action";
       if (options.suppressChat) return powerState(item, action, event).allowed ? original(trait, options, ...args) : null;
@@ -460,16 +509,27 @@ export function installAttacks(openReload) {
     const source = sources.get(this.terms[0]);
     const saved = data.flags?.[MODULE_ID]?.attack;
     if (!source && !saved) return original(data, options);
-    const maneuvers = source && selectedManeuvers(this, source.kind === "melee");
+    const maneuvers = source && (source.freeAttack ? [] : selectedManeuvers(this, source.kind === "melee"));
     const attack = source ? {id: source.id, itemUuid: source.item?.uuid, action: source.action, kind: source.kind, profiles: source.profiles,
       ranges: source.ranges, shotgun: source.shotgun, skillId: source.skillId, rof: source.rof,
       fighting: source.fighting, sourceTokenUuid: source.sourceTokenUuid, reactionOnly: source.reactionOnly, touchAttack: source.touchAttack,
+      ...(source.berserk && {berserk: true}),
+      ...(source.meleeReach != null && {meleeReach: source.meleeReach}),
+      ...(source.freeAttack && {freeAttack: source.freeAttack}),
       targets: targetNumbers(source, this, maneuvers), maneuvers,
       rounds: source.rounds, ammoCode: source.ammoCode, ammoVariant: source.ammoVariant, packId: source.packId, powerCost: source.powerCost,
       hitCost: source.hitCost, powerRequired: source.powerRequired, powerRules: source.powerRules, burnout: source.burnout, stunCharge: source.stunCharge} : {...saved};
     const payload = () => foundry.utils.mergeObject(data, {flags: {[MODULE_ID]: {attack}}}, {inplace: false});
     if (options.create === false) return original(payload(), options);
+    if (source?.freeAttack && !this.rerollMode && !await verifyFreeAttack(source.freeAttack, source.item)) {
+      ui.notifications.warn(t(`${MODULE_ID}.Reactions.Unavailable`));
+      return null;
+    }
     // Validate and spend resources before publishing a successful roll.
+    if (source?.fantasyDoubleShot && !this.rerollMode && !await source.fantasyDoubleShot()) {
+      ui.notifications.warn(game.i18n.localize("swade-better-setting.Fantasy.UseFailed"));
+      return null;
+    }
     const hit = !!attack.hitCost && successfulAttack(attack, this, data);
     const item = source?.item ?? resolve(attack.itemUuid);
     attack.burnedOut = await commitAttack(item, attack, this, {hit}) ?? null;
@@ -543,6 +603,7 @@ export function installAttacks(openReload) {
     try {
       const roll = await original({...configured, betterCombatDamage: {itemUuid: this.uuid, profiles,
         suppression: !!linked?.suppression,
+        ...(linked?.meleeReach != null && {meleeReach: linked.meleeReach}),
         attackId: linked?.id ?? options.betterCombatAttackId, sourceTokenUuid: linked?.sourceTokenUuid,
         flags: configured.effectFlags, stunCharge, powerRules: expected.rules,
         targets: options.betterCombatTargets ?? linked?.targets}, betterCombatSpendPower: spend});
@@ -692,7 +753,7 @@ export function attackDamageOptions(message, {action = "damage", raise = false, 
   const attack = message.getFlag(MODULE_ID, "attack") ?? {profiles: []};
   if (attack.touchAttack) return null;
   if (!linkedDamageAllowed(item, action, damageRollProfiles(item, action, attack))) return null;
-  const mods = maneuverDamageModifiers(message);
+  const mods = maneuverDamageModifiers(message, item.actor);
   const base = game.swade.itemChatCardHelper.getDamageMod(item);
   if (base) mods.push(base);
   if (variant?.modifier) mods.push({label: variant.name, value: variant.modifier});
@@ -744,8 +805,8 @@ export function renderAttack(message, html) {
     const {band} = target;
     const hits = hitsFor(target);
     const row = document.createElement("div");
-    row.textContent = `${token.name} · ${hits.some(shot => shot.raise) ? "Raise" : hits.length ? "Hit" : "Miss"}`;
-    const shots = hits.length ? hits.filter(shot => !applied.has(`${token.uuid}:${shot.shot}`)) : [{raise: false}];
+    row.textContent = `${token.name} · ${target.outOfReach ? t(`${MODULE_ID}.OutOfReach`) : hits.some(shot => shot.raise) ? "Raise" : hits.length ? "Hit" : "Miss"}`;
+    const shots = target.outOfReach ? [] : hits.length ? hits.filter(shot => !applied.has(`${token.uuid}:${shot.shot}`)) : [{raise: false}];
     let available = actions;
     if (rangeActions) {
       const key = band ?? token.uuid;

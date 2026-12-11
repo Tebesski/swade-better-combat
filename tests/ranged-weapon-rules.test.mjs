@@ -1,12 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {weaponDamageFormula} from "../scripts/attacks.mjs";
-import {ammoVariant, weaponRangeInput} from "../scripts/equipment.mjs";
+import {ammoVariant, weaponMeleeReach, weaponRangeInput} from "../scripts/equipment.mjs";
+import {attackKind} from "../scripts/shared.mjs";
 import {damageRangeBand, shotgunDefaults, supplyDamageOverride} from "../scripts/range-damage.mjs";
-import {adjustRecoil, withRecoil} from "../scripts/recoil.mjs";
+import {adjustRecoil, noteRecoilMovement, stationaryRecoil, withRecoil} from "../scripts/recoil.mjs";
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "../scripts/running-reload.mjs";
 import {playAttackSound, playCombatSound, playWeaponSound, prepareAttackSound, weaponSound} from "../scripts/weapon-sfx.mjs";
 
+test("Rock and Roll shares stationary recoil relief with regular attacks and Suppressive Fire", () => {
+  const edge = {type: "edge", name: "Rock and Roll!", system: {swid: "rock-and-roll"}};
+  const source = {uuid: "Token.shooter", actor: {itemTypes: {edge: [edge]}}, movementHistory: []};
+  const combat = {id: "combat", round: 1, started: true, combatant: {id: "shooter", token: source}};
+  assert.equal(stationaryRecoil(source, 1, combat), 2);
+  assert.equal(stationaryRecoil(source, 3, combat), 3);
+  assert.equal(stationaryRecoil(source, 1, {...combat, combatant: {token: {uuid: "Token.other"}}}), 1);
+  assert.equal(stationaryRecoil(source, 1, {...combat, system: {awaitingNextRound: true}}), 1);
+  noteRecoilMovement(source, {origin: {x: 0, y: 0}, destination: {x: 100, y: 0}}, combat);
+  assert.equal(stationaryRecoil(source, 1, combat), 1);
+  combat.round++;
+  assert.equal(stationaryRecoil(source, 1, combat), 2);
+  source.movementHistory = [{x: 0, y: 0}, {x: 100, y: 0}];
+  assert.equal(stationaryRecoil(source, 1, combat), 1);
+  source.movementHistory = [];
+  source.actor.itemTypes.edge = [];
+  assert.equal(stationaryRecoil(source, 1, combat), 1);
+});
 test("wildcard sounds share pending lookups and remember a missing match briefly", async () => {
   let browses = 0;
   const played = [];
@@ -136,4 +155,22 @@ test("running reloads announce a single check, apply Running once, and require a
   assert.equal(await approveRunningReload(item), true);
   assert.equal(announcements.length, 3);
   assert.match(announcements[0], /Alice &amp; Bob is trying to reload Rifle on the run, and must make an Agility roll to succeed!/);
+});
+test("weapon reach uses the highest active reach flag and preserves a mixed weapon's Throw range", () => {
+  globalThis.game = {i18n: {localize: value => value}, modules: new Map()};
+  const item = {type: "weapon", system: {isMelee: true, isRanged: true, range: "3/6/12",
+    actions: {trait: "Fighting", additional: {throw: {override: "Athletics", range: "3/6/12"}}}},
+    flags: {"swade-better-effects": {tags: ["reach", "reach-2", "reachable"], excludedTags: []}}};
+  assert.equal(weaponMeleeReach(item), 3);
+  assert.equal(attackKind(item, null, "formula"), "melee");
+  assert.equal(attackKind(item, null, "throw"), "ranged");
+  assert.equal(weaponRangeInput(item, "throw"), "3/6/12");
+  game.modules.set("swade-better-effects", {api: {getFlags: () => ["reach-1"]}});
+  assert.equal(weaponMeleeReach(item), 2);
+  game.modules.clear();
+  item.flags["swade-better-effects"].excludedTags.push("reach-2");
+  assert.equal(weaponMeleeReach(item), 1);
+  item.flags["swade-better-effects"].tags = ["reach-sideways"];
+  item.system.range = "Reach+2";
+  assert.equal(weaponMeleeReach(item), 3);
 });
