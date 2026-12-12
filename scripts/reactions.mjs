@@ -3,6 +3,7 @@ import {attackUsesAmmo, canUse, weaponMeleeReach} from "./equipment.mjs";
 import {t} from "./i18n.mjs";
 import {MODULE_ID, attackSkill, calledShotFor, optionalFlag, report} from "./shared.mjs";
 import {reachDistance} from "./targeting-range.mjs";
+import {locateCanvasPoint} from "../../swade-better-setting/scripts/canvas-locate.mjs";
 
 const SETTING = "freeAttackReminders";
 const EXTRACTION_QUERY = MODULE_ID + ".chooseExtraction";
@@ -229,7 +230,7 @@ async function locateToken(uuid, select = false) {
   if (token.parent !== canvas.scene || !token.object?.visible && !game.user.isGM) return;
   const point = token.getCenterPoint();
   if (select && token.isOwner) token.object?.control({releaseOthers: true});
-  await Promise.all([canvas.animatePan(point), canvas.ping(point)]);
+  await locateCanvasPoint(point, {shared: !token.hidden && !token.isSecret});
 }
 
 function reminder(reactor, mover, reason, kind, position) {

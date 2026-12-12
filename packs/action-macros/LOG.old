@@ -1,3 +1,7 @@
-2026/12/11-16:19:10.600 30f4 Recovering log #163
-2026/12/11-16:19:10.602 30f4 Delete type=0 #163
-2026/12/11-16:19:10.602 30f4 Delete type=3 #162
+2026/12/12-02:22:25.496 f8 Recovering log #188
+2026/12/12-02:22:25.498 f8 Delete type=0 #188
+2026/12/12-02:22:25.499 f8 Delete type=3 #187
+2026/12/12-02:28:37.104 62e0 Level-0 table #192: started
+2026/12/12-02:28:37.104 62e0 Level-0 table #192: 0 bytes OK
+2026/12/12-02:28:37.105 62e0 Delete type=0 #190
+2026/12/12-02:28:37.105 62e0 Manual compaction at level-0 from '!macros!bcAimMacro000001' @ 72057594037927935 : 1 .. '!macros!bcSuppressMacro1' @ 0 : 0; will stop at (end)

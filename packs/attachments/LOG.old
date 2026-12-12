@@ -1,3 +1,14 @@
-2026/12/11-16:19:10.604 30f4 Recovering log #198
-2026/12/11-16:19:10.607 30f4 Delete type=0 #198
-2026/12/11-16:19:10.607 30f4 Delete type=3 #197
+2026/12/12-02:22:25.502 7ff4 Recovering log #224
+2026/12/12-02:22:25.506 7ff4 Delete type=0 #224
+2026/12/12-02:22:25.506 7ff4 Delete type=3 #223
+2026/12/12-02:28:37.112 62e0 Level-0 table #228: started
+2026/12/12-02:28:37.114 62e0 Level-0 table #228: 3405 bytes OK
+2026/12/12-02:28:37.115 62e0 Delete type=0 #226
+2026/12/12-02:28:37.115 62e0 Manual compaction at level-0 from '!items!003d730c18180cd1' @ 72057594037927935 : 1 .. '!items.effects!bcFlashlight0001.bcFlashlightFx01' @ 0 : 0; will stop at '!items.effects!bcFlashlight0001.bcFlashlightFx01' @ 103 : 1
+2026/12/12-02:28:37.115 62e0 Compacting 1@0 + 1@1 files
+2026/12/12-02:28:37.117 62e0 Generated table #229@0: 12 keys, 3405 bytes
+2026/12/12-02:28:37.117 62e0 Compacted 1@0 + 1@1 files => 3405 bytes
+2026/12/12-02:28:37.122 62e0 compacted to: files[ 0 1 0 0 0 0 0 ]
+2026/12/12-02:28:37.122 62e0 Delete type=2 #212
+2026/12/12-02:28:37.123 62e0 Delete type=2 #228
+2026/12/12-02:28:37.123 62e0 Manual compaction at level-0 from '!items.effects!bcFlashlight0001.bcFlashlightFx01' @ 103 : 1 .. '!items.effects!bcFlashlight0001.bcFlashlightFx01' @ 0 : 0; will stop at (end)

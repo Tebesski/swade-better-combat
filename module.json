@@ -3,7 +3,7 @@
    "title": "SWADE Better Combat",
    "description": "Advanced targeting, attack maneuvers, rechargeable equipment, ammunition, and damage resolution.",
    "version": "#{VERSION}#",
-   "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
+   "compatibility": { "minimum": "14", "verified": "14.371", "maximum": "14" },
    "socket": true,
    "relationships": {
       "systems": [

@@ -1,3 +1,7 @@
-2026/12/11-16:19:10.618 4fd8 Recovering log #181
-2026/12/11-16:19:10.621 4fd8 Delete type=0 #181
-2026/12/11-16:19:10.621 4fd8 Delete type=3 #180
+2026/12/12-02:22:25.528 7ff4 Recovering log #206
+2026/12/12-02:22:25.531 7ff4 Delete type=0 #206
+2026/12/12-02:22:25.531 7ff4 Delete type=3 #205
+2026/12/12-02:28:37.163 62e0 Level-0 table #210: started
+2026/12/12-02:28:37.163 62e0 Level-0 table #210: 0 bytes OK
+2026/12/12-02:28:37.164 62e0 Delete type=0 #208
+2026/12/12-02:28:37.164 62e0 Manual compaction at level-0 from '!macros!bcManageAmmo0001' @ 72057594037927935 : 1 .. '!macros!stunCharge000000' @ 0 : 0; will stop at (end)

@@ -509,9 +509,10 @@ export function installAttacks(openReload) {
     const source = sources.get(this.terms[0]);
     const saved = data.flags?.[MODULE_ID]?.attack;
     if (!source && !saved) return original(data, options);
+    const castingRate = this.terms[0]?.options?.sbpPowerCast?.rateOfFire;
     const maneuvers = source && (source.freeAttack ? [] : selectedManeuvers(this, source.kind === "melee"));
     const attack = source ? {id: source.id, itemUuid: source.item?.uuid, action: source.action, kind: source.kind, profiles: source.profiles,
-      ranges: source.ranges, shotgun: source.shotgun, skillId: source.skillId, rof: source.rof,
+      ranges: source.ranges, shotgun: source.shotgun, skillId: source.skillId, rof: castingRate ?? source.rof,
       fighting: source.fighting, sourceTokenUuid: source.sourceTokenUuid, reactionOnly: source.reactionOnly, touchAttack: source.touchAttack,
       ...(source.berserk && {berserk: true}),
       ...(source.meleeReach != null && {meleeReach: source.meleeReach}),
