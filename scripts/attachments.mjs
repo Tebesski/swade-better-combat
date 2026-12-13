@@ -223,7 +223,11 @@ export function applyAttachments(item) {
 }
 
 export function requiresTwoHands(item) {
-  return attachmentModifiers(item).stats.twoHanded ?? item.getFlag(MODULE_ID, "requiresTwoHands") === true;
+  const configured = attachmentModifiers(item).stats.twoHanded ?? item.getFlag(MODULE_ID,"requiresTwoHands");
+  if (typeof configured==="boolean") return configured;
+  const hands = {twoHanded:false};
+  globalThis.Hooks?.callAll?.("swadeBetterCombatWeaponHands",item,hands);
+  return hands.twoHanded;
 }
 
 export function attachmentFit(weapon, replacing) {

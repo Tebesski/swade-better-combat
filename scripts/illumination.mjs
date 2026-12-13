@@ -29,9 +29,11 @@ function detects(source, target, id, mode) {
 }
 
 export function visionPenalty(actor, penalty, source, target = source) {
-  if (penalty >= 0) return penalty;
   source = asDocument(source);
   target = asDocument(target);
+  const result = {value:penalty};
+  globalThis.Hooks?.callAll?.("swadeBetterCombatIlluminationPenalty",actor,penalty,source,target,result);
+  if (penalty >= 0 || result.value===0) return result.value;
   const fantasy = globalThis.game?.modules?.get("swade-better-setting")?.api?.fantasyVision?.(actor, penalty, source, target) ?? penalty;
   if (penalty >= -4 && globalThis.game?.modules?.get("swade-better-vehicles")?.api?.vehicleNightVision?.(source)) return 0;
   const sight = source?.sight;
@@ -49,7 +51,8 @@ export function visionPenalty(actor, penalty, source, target = source) {
     }
     if (!blinded && penalty >= -4 && ["lowLiVis", "lowLightVision"].includes(sight.visionMode)) return 0;
   }
-  return penalty >= -4 && actor?.items?.some(item => item.system.swid === "low-light-vision") ? 0 : fantasy;
+  if (penalty >= -4 && actor?.items?.some(item => item.system.swid === "low-light-vision")) return 0;
+  return Math.max(fantasy,result.value);
 }
 function sourceToken(actor) {
   const tokens = actor.getActiveTokens?.() ?? [];
@@ -137,6 +140,7 @@ export function installIllumination() {
     if (!visualSkills.has(swid) && item?.type !== "power" && item?.type !== "weapon" && trait !== "agility") return;
     const source = sourceToken(item?.actor?.type === "vehicle" ? item.actor : actor) ?? sourceToken(actor);
     if (!source) return;
+    options.betterCombatAutomaticIllumination = true;
     automatedRolls.set(roll, null);
     const suppression = options.betterCombatSuppression;
     const targets = suppression ? [{getCenterPoint: () => suppression.point, elevation: suppression.point.elevation,
@@ -153,7 +157,8 @@ export function installIllumination() {
     const penalty = Math.min(...penalties.map(result => result.value));
     for (let i = modifiers.length - 1; i >= 0; i--) if (labels.has(modifiers[i].label)) modifiers.splice(i, 1);
     if (!penalty) return;
-    const level = levels[Math.min(2, Math.abs(penalty) / 2 - 1)];
+    const worst = penalties.find(entry=>entry.value===penalty);
+    const level = levels[Math.min(2, Math.max(0, Math.ceil(Math.abs(worst.raw) / 2) - 1))];
     const modifier = {...catalog[level], label: game.i18n.localize(catalog[level].label), value: penalty, ignore: false};
     modifiers.push(modifier);
     if (!suppression && penalties.length > 1 && penalties.some(result => result.value !== result.raw)) {

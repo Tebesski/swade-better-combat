@@ -32,11 +32,12 @@ function fantasyRange(actor, modifiers) {
   api.fantasyRangeRelief(actor, modifiers, labels);
 }
 function fantasyGangUp(target, modifiers) {
-  const amount = game.modules?.get("swade-better-setting")?.api?.fantasyGangUpRelief?.(target?.actor) ?? 0;
-  if (!amount) return;
   const label = localize("SWADE.GangUp");
+  const relief = {value:game.modules?.get("swade-better-setting")?.api?.fantasyGangUpRelief?.(target?.actor) ?? 0};
+  globalThis.Hooks?.callAll?.("swadeBetterCombatGangUpRelief", target, relief);
+  if (!relief.value) return;
   for (const modifier of modifiers) {
-    if (localize(modifier.label) === label && Number(modifier.value) > 0) modifier.value = Math.max(0, Number(modifier.value) - amount);
+    if (localize(modifier.label) === label && Number(modifier.value) > 0) modifier.value = Math.max(0, Number(modifier.value) - relief.value);
   }
 }
 const defaultsByItem = new WeakMap();
@@ -218,6 +219,7 @@ function captureTrait(actor, skill, roll, modifiers, options) {
     ?? (skill?.system?.swid === "unskilled-attempt" ? attackSkill({name: trait}, {includeAthletics: true}) : undefined);
   if (kind === "ranged") fantasyRange(actor, modifiers);
   if (kind === "melee") fantasyGangUp(defaults?.target ?? selectedTargets[0], modifiers);
+  if (kind) globalThis.Hooks?.callAll?.("swadeBetterCombatAttackModifiers", {actor,item,action,kind,skillId,options}, modifiers);
   const berserk = !freeAttack && kind === "melee" && actor.statuses.has("berserk") &&
     !options.sbeRequest && !options.sbeOpposition && !options.sbeResponse && !options.sbeLingeringSource &&
     !["support", "test"].some(flag => options.effectFlags?.includes(flag));
@@ -297,7 +299,9 @@ function targetNumbers(source, roll, maneuvers) {
     const fantasy = game.modules?.get("swade-better-setting")?.api;
     const useParry = kind === "melee" || kind === "ranged" && fantasy?.fantasyMissileParry?.(token, origin, item);
     const parry = useParry ? fantasy?.fantasyParry?.(token, reachDistance) ?? 0 : 0;
-    const base = useParry ? Number(token.actor.system.stats?.parry?.value ?? 4) + parry : 4;
+    const defense = {adjustment:0};
+    globalThis.Hooks?.callAll?.("swadeBetterCombatTargetDefense", {origin,target:token,item,kind,meleeReach,useParry}, defense);
+    const base = (useParry ? Number(token.actor.system.stats?.parry?.value ?? 4) + parry : 4) + defense.adjustment;
     const band = kind === "ranged" ? measuredRangeBand(origin, token, source.ranges) : undefined;
     const distance = footprints && origin ? reachDistance(origin, token, undefined, source.reactionPosition, footprints) : undefined;
     const outOfReach = Number.isFinite(distance) && distance > meleeReach + 1;
