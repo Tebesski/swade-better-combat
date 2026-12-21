@@ -1,6 +1,6 @@
 import {MODULE_ID, attackKind, attackSkill, calledShotFor, isOffensive, report, tokensFor, wrapMethod} from "./shared.mjs";
-import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, powerState, shotgunDamage, spendPower, spendPoweredRoll, usesBetterCombatAmmo, weaponMeleeReach, weaponRangeInput, withItemAction} from "./equipment.mjs";
-import {parseTargetRange, rangeValues, reachDistance} from "./targeting-range.mjs";
+import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, loadAttackAmmo, powerState, shotgunDamage, spendPower, usesBetterCombatAmmo, weaponMeleeReach, weaponRangeInput, withItemAction} from "./equipment.mjs";
+import {attackDistance, parseTargetRange, rangeValues, reachDistance} from "./targeting-range.mjs";
 import {forceWildAttack, hasTheDrop, isWildAttackModifier, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
 import {playAttackSound, playWeaponSound, prepareAttackSound} from "./weapon-sfx.mjs";
 import {attachmentModifiers, isAttachmentToggle, mountParent} from "./attachments.mjs";
@@ -135,7 +135,7 @@ export function weaponDamageFormula(item, options = {}, profiles) {
 export function replaceAmmoRangeModifier(source, target, value, modifiers, rangeMods = CONFIG.SWADE.rollModifiers.range.modifiers, penalties = {}) {
   const range = typeof value === "string" ? ammoRangeBands(value) : value;
   if (!range || !source || !target) return;
-  const distance = target.parent.grid.measurePath([source.getCenterPoint(), target.getCenterPoint()], {})?.distance;
+  const distance = attackDistance(source, target);
   if (!Number.isFinite(distance)) return;
   for (let i = modifiers.length - 1; i >= 0; i--) {
     if ([rangeMods.extreme, rangeMods.long, rangeMods.medium].includes(modifiers[i])) modifiers.splice(i, 1);
@@ -493,16 +493,21 @@ export function installAttacks(openReload) {
         return null;
       }
       if (openRolls.has(item)) { ui.notifications.warn(`${item.name} already has a roll in progress.`); return null; }
-      const profiles = combatProfile(item, includeAmmo, event, action, power);
-      const boost = poweredRollChanges(power.rules);
-      const mods = [...options.additionalMods ?? []];
-      const added = profiles.filter(profile => profile.attack).map(profile => ({label: profile.name, value: profile.attack}));
-      const effectFlags = [...options.effectFlags ?? [], ...profiles.flatMap(profile => profile.flags), ...boost.flags];
-      mods.push(...added, ...boost.mods);
       openRolls.add(item);
-      try { return await withItemAction(item, action, () => original(trait, {...options, sbsTargetingAction: action, additionalMods: mods, effectFlags,
-        betterCombatProfiles: profiles, betterCombatRounds: rounds, betterCombatPoweredResistance: resistance}, ...args)); }
-      finally { openRolls.delete(item); }
+      try {
+        if (rounds && ammoState(item).rounds < rounds && !await loadAttackAmmo(item, rounds)) {
+          ui.notifications.warn(`${item.name}’s ammunition changed before the attack.`);
+          return null;
+        }
+        const profiles = combatProfile(item, includeAmmo, event, action, power);
+        const boost = poweredRollChanges(power.rules);
+        const mods = [...options.additionalMods ?? []];
+        const added = profiles.filter(profile => profile.attack).map(profile => ({label: profile.name, value: profile.attack}));
+        const effectFlags = [...options.effectFlags ?? [], ...profiles.flatMap(profile => profile.flags), ...boost.flags];
+        mods.push(...added, ...boost.mods);
+        return await withItemAction(item, action, () => original(trait, {...options, sbsTargetingAction: action, additionalMods: mods, effectFlags,
+          betterCombatProfiles: profiles, betterCombatRounds: rounds, betterCombatPoweredResistance: resistance}, ...args));
+      } finally { openRolls.delete(item); }
     });
   }
   Hooks.on("swadeCalculateDefaultAttackMods", recordDefaultModifiers);
@@ -598,8 +603,8 @@ export function installAttacks(openReload) {
     }
     if (spends) openDamageRolls.add(this);
     let committed;
-    const spend = spends || guard ? roll => committed ??= (spends ? (expected.rules
-      ? spendPoweredRoll(this, action, expected, roll) : spendPower(this, action, {event: "damage", expected}))
+    const spend = spends || guard ? () => committed ??= (spends
+      ? spendPower(this, action, {event: "damage", expected})
       : Promise.resolve().then(() => {
         const current = powerState(this, action, "damage");
         if (!current.allowed || current.pack?.id !== expected.pack?.id || expected.rules?.length && !current.available)
@@ -618,7 +623,7 @@ export function installAttacks(openReload) {
         roll.isHeavyWeapon = !!(this.system.isHeavyWeapon || configured.isHeavyWeapon);
         await roll.evaluate({allowInteractive: false});
       }
-      if (roll) await spend?.(roll);
+      if (roll) await spend?.();
       return roll;
     } finally { if (spends) openDamageRolls.delete(this); }
   });
@@ -658,7 +663,7 @@ export function installAttacks(openReload) {
     return original(terms, ...args);
   });
   wrapMethod(CONFIG.Dice.DamageRoll.prototype, "toMessage", async function (original, data = {}, options = {}) {
-    if (options.create !== false && !this.rerollMode) await damagePowerUses.get(this.terms[0])?.(this);
+    if (options.create !== false && !this.rerollMode) await damagePowerUses.get(this.terms[0])?.();
     const damage = this.terms[0]?.options?.[MODULE_ID]?.damage;
     return original(damage ? foundry.utils.mergeObject(data, {flags: {[MODULE_ID]: {damage}}}, {inplace: false}) : data, options);
   });

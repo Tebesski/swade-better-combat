@@ -8,6 +8,26 @@ import {adjustRecoil, noteRecoilMovement, stationaryRecoil, withRecoil} from "..
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "../scripts/running-reload.mjs";
 import {playAttackSound, playCombatSound, playWeaponSound, prepareAttackSound, weaponSound} from "../scripts/weapon-sfx.mjs";
 
+import {parseTargetRange, rangeValues} from "../scripts/targeting-range.mjs";
+
+test("ranges resolve native trait paths and read Better Setting system values only when referenced", t => {
+  const previous = globalThis.foundry;
+  t.after(() => { globalThis.foundry = previous; });
+  globalThis.foundry = {utils: {getProperty: (data, path) => path.split(".").reduce((value, key) => value?.[key], data)}};
+  let reads = 0;
+  const rollData = Object.defineProperty({}, "system", {get() {
+    reads++;
+    return {additionalStats: {castRange: {value: "8"}}};
+  }});
+  const actor = {getRollData: () => rollData, system: {attributes: {spirit: {die: {sides: 8}}}}};
+  const values = rangeValues(actor);
+  assert.deepEqual(parseTargetRange("(@spi)*2", values), [16]);
+  assert.deepEqual(parseTargetRange("(@attribute.spirit)*2", values), [16]);
+  assert.equal(reads, 0);
+  assert.deepEqual(parseTargetRange("@system.additionalStats.castRange.value*2", values), [16]);
+  assert.equal(reads, 1);
+});
+
 test("Rock and Roll shares stationary recoil relief with regular attacks and Suppressive Fire", () => {
   const edge = {type: "edge", name: "Rock and Roll!", system: {swid: "rock-and-roll"}};
   const source = {uuid: "Token.shooter", actor: {itemTypes: {edge: [edge]}}, movementHistory: []};

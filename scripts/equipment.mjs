@@ -1,8 +1,8 @@
 import {MODULE_ID, attackSkill, combatActionTaken, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
 import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent} from "./attachments.mjs";
 import {chassisConfig, chassisExpiry, chassisMod, chassisOperating, chassisPowerUnit} from "./chassis.mjs";
-import {playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
-import {legacyPoweredActions, poweredRollChanges, selectPoweredActions} from "./powered-actions.mjs";
+import {playBurnoutSound, playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
+import {legacyPoweredActions, poweredActionAvailability, poweredRollChanges, selectPoweredActions} from "./powered-actions.mjs";
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "./running-reload.mjs";
 import {shotgunDefaults, supplyDamageOverride} from "./range-damage.mjs";
 import {applyShotToMagazine, magazineNames, shotOverrides} from "./magazine-profile.mjs";
@@ -24,9 +24,12 @@ export function usesBetterCombatAmmo(item) {
 
 export function attackUsesAmmo(item, kind) {
   return usesBetterCombatAmmo(item) && !!kind && (item.system.isRanged
-    ? kind === "ranged" && !!(item.system.shots || ammoState(item).rounds)
+    ? kind === "ranged" && !!(ammoCapacity(item) || ammoState(item).rounds)
     : kind === "melee");
 }
+
+const autoReloadEnabled = item => usesBetterCombatAmmo(item) && equipmentData(item).autoReload === true;
+export const ammoCapacity = item => whole(item.system.shots) || (autoReloadEnabled(item) ? 1 : 0);
 
 export const AMMUNITION_TYPE = `${MODULE_ID}.ammunition`;
 export const isAmmunition = item => item?.type === AMMUNITION_TYPE;
@@ -57,7 +60,10 @@ export function ammoRangeBands(value) {
 export function loadedAmmoRange(item, baseRange = item?.system?.range) {
   if (!usesBetterCombatAmmo(item)) return "";
   const {rounds, profile} = ammoState(item);
-  if (!rounds) return "";
+  return rounds ? profileAmmoRange(profile, baseRange) : "";
+}
+
+function profileAmmoRange(profile, baseRange) {
   if (ammoRangeBands(profile?.range)) return profile.range;
   const bands = profile?.rangeScale && ammoRangeBands(baseRange);
   return bands ? Object.values(bands).map(range => range * profile.rangeScale).join("/") : "";
@@ -68,7 +74,9 @@ export function weaponRangeInput(item, action, {includeAmmo = true} = {}) {
   const range = extra?.range?.trim() || item?.system?.range || "";
   const rules = powerState(item, action, "attack").rules;
   const powered = rules?.length ? poweredRollChanges(rules).range : "";
-  const effective = powered || (includeAmmo && loadedAmmoRange(item, range)) || range;
+  const ammunition = includeAmmo && !powered && autoReloadEnabled(item)
+    ? autoReloadChoice(item, ammoCost(item, action))?.profile : null;
+  const effective = powered || (includeAmmo && (ammunition ? profileAmmoRange(ammunition, range) : loadedAmmoRange(item, range))) || range;
   const trait = extra?.override || item?.system?.actions?.trait;
   return item?.type === "weapon" && hasCombatEdge(item.actor, "brute") &&
     attackSkill({name: trait}, {includeAthletics: true}) === "athletics" ? bruteThrowRange(effective) : effective;
@@ -196,6 +204,10 @@ export function ammoState(item) {
   if (item.system.reloadType === "magazine" && batches.some(batch => batch.profile && !batch.itemData && !batch.magazine)) {
     batches = batches.map(batch => batch.profile && !batch.itemData ? {...batch, magazine: true} : batch);
   }
+  return ammoBatchState(batches);
+}
+
+function ammoBatchState(batches) {
   return {batches, rounds: batches.reduce((total, batch) => total + batch.rounds, 0),
     profile: batches[0]?.profile ?? null, sourceId: batches[0]?.sourceId, magazine: !!batches[0]?.magazine};
 }
@@ -203,12 +215,13 @@ export function ammoState(item) {
 export function loadedAmmoInfo(item) {
   if (!usesBetterCombatAmmo(item)) return null;
   const {rounds, profile, batches, magazine} = ammoState(item);
-  if (!rounds && !magazine && !whole(item.system.shots)) return null;
+  const capacity = ammoCapacity(item);
+  if (!rounds && !magazine && !capacity) return null;
   const batch = batches[0];
   const document = batch?.itemData ? item.actor?.items.get(batch.sourceId)
     : profile && findSupplyVariant(item.actor?.items, profile, batch?.sourceId);
   const source = batch?.itemData ?? document;
-  return {rounds, capacity: whole(item.system.shots), profile, name: profile?.name, shotName: rounds ? profile?.shotName : undefined, uuid: document?.uuid, img: source?.img,
+  return {rounds, capacity, profile, name: profile?.name, shotName: rounds ? profile?.shotName : undefined, uuid: document?.uuid, img: source?.img,
     description: source?.system?.description};
 }
 
@@ -247,6 +260,16 @@ export function loadedChargeInfo(item) {
     timeLeft: pack?.remainingDuration ?? Math.max(0, (charging ? pack.readyAt : expiresAt ?? 0) - worldTime())};
 }
 
+export function armedPoweredActions(item) {
+  const data = equipmentData(item);
+  if (!data.powered || !Array.isArray(data.poweredActions)
+    || !data.poweredActions.some(rule => rule.armed && rule.enabled !== false)) return [];
+  if (!powerState(item).active) return [];
+  return poweredActionAvailability(item, data, true)
+    .filter(rule => rule.armed && !rule.blocked)
+    .map(rule => ({id: rule.id, name: rule.name, description: rule.description?.trim() || "", cost: rule.chargeCost}));
+}
+
 function splitAmmo(batches, count, {firing = false} = {}) {
   const taken = [], remaining = [];
   for (const batch of batches) {
@@ -260,8 +283,14 @@ function splitAmmo(batches, count, {firing = false} = {}) {
 }
 
 function ammoUpdate(item, batches) {
-  return {_id: item.id, [path("equipment.ammo")]: {batches},
+  const update = {_id: item.id, [path("equipment.ammo")]: {batches},
     "system.currentShots": batches.reduce((total, batch) => total + batch.rounds, 0)};
+  if (autoReloadEnabled(item)) {
+    const variant = ammoVariant(batches[0]?.profile ?? ammoState(item).profile);
+    if (variant && equipmentData(item).preferredAmmoVariant !== variant)
+      update[path("equipment.preferredAmmoVariant")] = variant;
+  }
+  return update;
 }
 
 export function supplyFits(item, supply, kind = "ammo") {
@@ -405,7 +434,7 @@ export function canUse(item, action, {rounds = 0, notify = true, event = "action
   else if (power.actionCost && (!item.actor || !item.isOwner)) reason = "Only the item’s owner can spend charges on this action.";
   else if (!power.allowed) reason = power.suspended ? `${item.name} needs Automatic charge use enabled for this action.`
     : `${item.name} needs a charged power pack for this action.`;
-  else if (usesBetterCombatAmmo(item) && ammoState(item).rounds < rounds) reason = `${item.name} needs ${rounds} loaded round(s).`;
+  else if (usesBetterCombatAmmo(item) && !hasAttackAmmo(item, rounds)) reason = `${item.name} needs ${rounds} loaded round(s).`;
   if (reason && notify) ui.notifications.warn(reason);
   return !reason;
 }
@@ -423,20 +452,22 @@ export function linkedDamageAllowed(item, action, profiles) {
 export async function commitAttack(item, attack, roll, {hit = false} = {}) {
   if (!item?.actor || !item.isOwner) return;
   const {rounds, packId, powerCost, burnout, hitCost, powerRequired} = attack;
-  const usedRules = attack.powerRules?.length && !roll.rerollMode;
-  if (!rounds && !powerCost && !burnout && !hitCost && !powerRequired && !usedRules) return;
+  const reroll = !!roll.rerollMode;
+  const spendsAmmo = !reroll && rounds;
+  const usedRules = !reroll && attack.powerRules?.length;
+  if (!spendsAmmo && (reroll || !powerCost) && !burnout && !hitCost && !powerRequired && !usedRules) return;
   return withInventory(item.actor, async () => {
     const data = equipmentData(item);
     const change = {_id: item.id};
-    const reroll = !!roll.rerollMode;
-    let burnoutName;
-    if (!reroll && rounds) {
+    let firedAmmo, ammoSource, burnoutName;
+    if (spendsAmmo) {
       if (!usesBetterCombatAmmo(item)) throw new Error(`${item.name}’s ammunition tracking changed before the attack was rolled.`);
       const state = ammoState(item);
+      ammoSource = state.sourceId;
       if (Object.hasOwn(attack, "ammoVariant") ? ammoVariant(state.profile) !== attack.ammoVariant
         : (state.profile?.code ?? null) !== attack.ammoCode) throw new Error(`${item.name}’s ammunition changed before the attack was rolled.`);
       if (state.rounds < rounds) throw new Error(`${item.name} ran out of ammunition.`);
-      Object.assign(change, ammoUpdate(item, splitAmmo(state.batches, rounds, {firing: true}).remaining));
+      firedAmmo = ammoBatchState(splitAmmo(state.batches, rounds, {firing: true}).remaining);
     }
     const pack = data.powered && data.pack?.id === packId ? data.pack : null;
     const priorSpends = pack?.hitSpends ?? [];
@@ -460,14 +491,34 @@ export async function commitAttack(item, attack, roll, {hit = false} = {}) {
         throw new Error(`${item.name} ran out of power.`);
       if (burned || cost) change[path("equipment.pack")] = {...pack, charge: burned ? 0 : pack.charge - cost, burned,
         ...(hitSpend && attack.id ? {hitSpends: [...priorSpends.slice(-99), attack.id]} : {})};
-      if (burned) burnoutName = pack.profile.name;
+      if (burned) burnoutName = pack.profile.name || "charge";
     }
-    if (Object.keys(change).length > 1 && !(await item.actor.updateEmbeddedDocuments("Item", [change]))?.length)
-      throw new Error("Foundry or another module prevented the attack from spending its resources.");
+    // Spend the shot and refill in the same inventory batch so auto-reload
+    // doesn't require a second weapon update before the roll reaches chat.
+    const refill = firedAmmo && autoReloadEnabled(item) && planAttackRefill(item, firedAmmo, rounds, attack.ammoVariant, ammoSource);
+    let refilled = false;
+    if (refill) {
+      try {
+        await commitAmmoLoad(item, refill.choice.sources[0].id, refill, change);
+        refilled = true;
+      } catch (error) {
+        // Retry just the shot only after the reserve veto was fully rolled back.
+        if (!(error instanceof InventoryUpdateRefused) || error.ids.has(item.id)) throw error;
+        report(error);
+      }
+    }
+    if (!refilled) {
+      if (firedAmmo) Object.assign(change, ammoUpdate(item, firedAmmo.batches));
+      if (Object.keys(change).length > 1 && !(await item.actor.updateEmbeddedDocuments("Item", [change]))?.length)
+        throw new Error("Foundry or another module prevented the attack from spending its resources.");
+    }
     if (hitCost && (paid || hitSpend)) attack.powerPaidOnHit = true;
     if (usedRules || hitSpend) playPoweredSounds((attack.powerRules ?? []).filter(rule =>
       rule.trigger === SUCCESSFUL_ATTACK ? hit && !paid : !reroll), "soundUse");
-    if (burnoutName) ui.notifications.warn(`${item.name}’s ${burnoutName} burned out. Replacing it takes an action.`);
+    if (burnoutName) {
+      playBurnoutSound(data.soundBurnout);
+      ui.notifications.warn(`${item.name}’s ${burnoutName} burned out. Replacing it takes an action.`);
+    }
     return burnoutName;
   });
 }
@@ -489,20 +540,6 @@ export async function spendPower(item, action, {event = "action", expected} = {}
 
 function samePoweredRules(current, expected) {
   return current.rules?.map(rule => rule.id).join(",") === expected.rules?.map(rule => rule.id).join(",");
-}
-
-export async function spendPoweredRoll(item, action, expected, roll) {
-  if (!expected.rules || !expected.available || !item.actor || !item.isOwner) return;
-  return withInventory(item.actor, async () => {
-    const power = powerState(item, action, "damage");
-    if (!power.available || power.pack?.id !== expected.pack.id || power.cost !== expected.cost || !samePoweredRules(power, expected))
-      throw new Error(item.name + "’s charge changed before the roll was made.");
-    const burned = power.burnout && !!roll && firstTraitDieIsOne(roll);
-    if ((burned || power.cost) && !await item.update({[path("equipment.pack")]: {...power.pack, burned, charge: burned ? 0 : power.pack.charge - power.cost}}))
-      throw new Error("Foundry or another module prevented the charge from being spent.");
-    playPoweredSounds(power.rules, "soundUse");
-    if (burned) ui.notifications.warn(item.name + "’s charge burned out.");
-  });
 }
 
 function inventoryItem(item, profile, sourceId) {
@@ -672,6 +709,13 @@ function stockRollback(actor, updates) {
   });
 }
 
+class InventoryUpdateRefused extends Error {
+  constructor(ids) {
+    super("Foundry or another module prevented the inventory update.");
+    this.ids = ids;
+  }
+}
+
 export async function commitStock(actor, updates, returned, removed, errorMessage, {placeReturns = true} = {}) {
   const grid = globalThis.game?.modules?.get("swade-grid-inventory")?.api;
   const prepared = placeReturns && returned.length && grid?.prepareCarriedItems
@@ -698,7 +742,7 @@ export async function commitStock(actor, updates, returned, removed, errorMessag
         }
         keepReturns = false;
       }
-      throw new Error("Foundry or another module prevented the inventory update.");
+      throw new InventoryUpdateRefused(new Set(updates.filter(update => !ids.has(update._id)).map(update => update._id)));
     }
   } catch (error) {
     if (!keepReturns && created.length) {
@@ -727,7 +771,7 @@ function magazineChoice(source, charge, limit, includeBlocked = false) {
 
 export function ammoChoices(item, {includeBlocked = false} = {}) {
   const variants = new Map();
-  const limit = whole(item.system.shots);
+  const limit = ammoCapacity(item);
   for (const source of compatibleSupplies(item, "ammo")) {
     const charge = magazineCharge(source);
     if (charge) {
@@ -745,6 +789,59 @@ export function ammoChoices(item, {includeBlocked = false} = {}) {
     choice.reserve += quantity;
   }
   return [...variants.values()];
+}
+
+function autoReloadChoice(item, rounds, state = ammoState(item)) {
+  if (!item.isOwner || !item.actor?.isOwner || !autoReloadEnabled(item)
+    || rounds <= state.rounds || rounds > ammoCapacity(item) || state.rounds && !state.profile) return null;
+  const variant = ammoVariant(state.profile);
+  const {defaultAmmoVariant, preferredAmmoVariant} = equipmentData(item);
+  const choices = ammoChoices(item).filter(choice => choice.magazine ? choice.rounds >= rounds
+    : choice.reserve >= rounds - (!state.magazine && choice.variant === variant ? state.rounds : 0));
+  return choices.find(choice => choice.variant === defaultAmmoVariant)
+    ?? choices.find(choice => choice.variant === (variant ?? preferredAmmoVariant)) ?? choices[0] ?? null;
+}
+
+export function hasAttackAmmo(item, rounds) {
+  const state = ammoState(item);
+  return state.rounds >= rounds || !!autoReloadChoice(item, rounds, state);
+}
+
+export async function loadAttackAmmo(item, rounds) {
+  const state = ammoState(item);
+  if (state.rounds >= rounds) return true;
+  const choice = autoReloadChoice(item, rounds, state);
+  if (!choice) return false;
+  const loaded = ammoStockSnapshot(state);
+  const count = choice.magazine ? choice.rounds
+    : rounds - (!state.magazine && choice.variant === loaded.variant ? state.rounds : 0);
+  return reloadAmmo(item, choice.sources[0].id, count,
+    {automatic: true, loaded, variant: choice.variant, capacity: choice.capacity, exact: true});
+}
+
+function planAttackRefill(item, state, roundsSpent, firedVariant, firedSource) {
+  const variant = ammoVariant(state.profile);
+  const {defaultAmmoVariant, preferredAmmoVariant} = equipmentData(item);
+  if (state.magazine && state.rounds && (!defaultAmmoVariant || defaultAmmoVariant === variant)) return;
+  const preferredVariant = defaultAmmoVariant ?? variant ?? firedVariant ?? preferredAmmoVariant;
+  const source = item.actor.items.get(state.sourceId ?? firedSource);
+  const capacity = ammoCapacity(item);
+  if (source && preferredVariant === (variant ?? firedVariant) && supplyFits(item, source)) {
+    const charge = magazineCharge(source);
+    const choice = charge ? magazineChoice(source, charge, capacity) : looseAmmoChoice(item, source, true);
+    const count = state.rounds && !state.magazine ? roundsSpent : state.rounds + roundsSpent;
+    if (choice?.variant === preferredVariant && choice.reserve > 0) {
+      const plan = ammoLoadAmount(state, choice, capacity, count);
+      if (plan && (choice.magazine || plan.count === count)) return plan;
+    }
+  }
+  const choices = ammoChoices(item).filter(choice => choice.reserve > 0);
+  const preferred = choices.find(choice => choice.variant === defaultAmmoVariant);
+  const choice = preferred ?? choices.find(choice => choice.variant === (variant ?? firedVariant ?? preferredAmmoVariant))
+    ?? (!state.rounds ? choices[0] : null);
+  if (!choice || state.rounds && state.magazine && (!preferred || choice.variant === variant)) return;
+  const count = !state.magazine && choice.variant === variant ? roundsSpent : state.rounds + roundsSpent;
+  return ammoLoadAmount(state, choice, capacity, count);
 }
 
 function stockUpdates(item) {
@@ -770,7 +867,7 @@ function stockUpdates(item) {
     const matching = item.actor.items.filter(source => !magazineShot(source) && matchesVariant(source, batch.profile, variant, true)
       && (!savedCapacity || whole(magazineCharge(source)?.max) === savedCapacity));
     const template = batch.itemData ?? (matching[0] && inventorySnapshot(matching[0]));
-    const capacity = whole(template?.system.charges?.charges?.[0]?.max) || whole(item.system.shots) || batch.rounds;
+    const capacity = whole(template?.system.charges?.charges?.[0]?.max) || ammoCapacity(item) || batch.rounds;
     let remaining = batch.rounds;
     for (const source of matching) {
       if (!remaining) break;
@@ -849,12 +946,12 @@ function stockUpdates(item) {
     }
     for (const batch of magazines.values()) returnMagazine(batch, excludedSourceId);
   }
-  async function commit(batches) {
+  async function commit(batches, weaponUpdate) {
     const removed = [...updates.values()].filter(update => {
       const source = item.actor.items.get(update._id);
       return update["system.quantity"] === 0 && (magazineCharge(source) || source?.system.destroyWhenEmpty !== false);
     });
-    await commitStock(item.actor, [...updates.values(), ammoUpdate(item, batches)], [...returns.values()],
+    await commitStock(item.actor, [...updates.values(), {...weaponUpdate, ...ammoUpdate(item, batches)}], [...returns.values()],
       removed.map(update => update._id), "The returned ammunition could not be added to inventory.");
   }
   return {change, returnAmmo, commit};
@@ -863,7 +960,7 @@ function stockUpdates(item) {
 export function ammoLoadPlan(item, sourceId, requested = Infinity, expected = {}) {
   const source = item.actor.items.get(sourceId);
   if (!supplyFits(item, source)) return null;
-  const capacity = whole(item.system.shots);
+  const capacity = ammoCapacity(item);
   const charge = magazineCharge(source);
   const choice = charge ? magazineChoice(source, charge, capacity) : looseAmmoChoice(item, source, expected.onlySource);
   if (!choice || (expected.variant !== undefined && choice.variant !== expected.variant)
@@ -871,12 +968,17 @@ export function ammoLoadPlan(item, sourceId, requested = Infinity, expected = {}
   const state = ammoState(item);
   const loaded = ammoStockSnapshot(state);
   if (expected.loaded && !sameAmmoStock(loaded, expected.loaded)) return null;
-  const same = !choice.magazine && !state.magazine && loaded.variant === choice.variant;
+  const plan = ammoLoadAmount(state, choice, capacity, requested);
+  if (!plan || expected.exact && plan.count !== requested) return null;
+  return {...plan, loaded};
+}
+
+function ammoLoadAmount(state, choice, capacity, requested) {
+  const same = !choice.magazine && !state.magazine && ammoVariant(state.profile) === choice.variant;
   const current = same ? state.rounds : 0;
   const count = choice.magazine ? choice.rounds : Math.min(capacity - current, choice.reserve, requested);
-  if (!Number.isSafeInteger(count) || count < 0 || (!choice.magazine && count === 0)
-    || (expected.exact && count !== requested)) return null;
-  return {choice, state, loaded, same, count};
+  if (!Number.isSafeInteger(count) || count < 0 || (!choice.magazine && count === 0)) return null;
+  return {choice, state, same, count};
 }
 
 function looseAmmoChoice(item, source, onlySource) {
@@ -901,27 +1003,31 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
   if (!item.actor?.isOwner || !item.isOwner || !usesBetterCombatAmmo(item)) return false;
   const prepare = () => ammoLoadPlan(item, sourceId, requested, expected);
   let prior;
-  if (requiresRunningReload(item)) {
+  if (!autoReloadEnabled(item) && requiresRunningReload(item)) {
     prior = prepare();
     if (!prior) return false;
     if (!await approveRunningReload(item)) return null;
   }
   return withInventory(item.actor, async () => {
+    if (expected.automatic && !autoReloadEnabled(item)) return false;
     const plan = prepare();
     if (!plan || prior && (plan.count !== prior.count || !sameAmmoStock(plan.loaded, prior.loaded)
       || plan.choice.variant !== prior.choice.variant || plan.choice.capacity !== prior.choice.capacity)) return false;
-    const {choice, state, same, count} = plan;
-    const stock = stockUpdates(item);
-    if (!same && (state.rounds || state.magazine)) stock.returnAmmo(state.batches, choice.magazine ? sourceId : undefined);
-    if (choice.magazine) {
-      const [source] = choice.sources;
-      stock.change(source, -1);
-      await stock.commit([{rounds: count, profile: choice.profile, sourceId, magazine: true, itemData: inventorySnapshot(source)}]);
-      void playWeaponSound(item, "reload");
-      combatActionTaken(item.actor, {item, action: "Reload"});
-      return true;
-    }
-    const batches = same ? [...state.batches] : [];
+    await commitAmmoLoad(item, sourceId, plan);
+    if (!expected.automatic) combatActionTaken(item.actor, {item, action: "Reload"});
+    return true;
+  });
+}
+
+async function commitAmmoLoad(item, sourceId, {choice, state, same, count}, weaponUpdate) {
+  const stock = stockUpdates(item);
+  if (!same && (state.rounds || state.magazine)) stock.returnAmmo(state.batches, choice.magazine ? sourceId : undefined);
+  const batches = same ? [...state.batches] : [];
+  if (choice.magazine) {
+    const [source] = choice.sources;
+    stock.change(source, -1);
+    batches.push({rounds: count, profile: choice.profile, sourceId, magazine: true, itemData: inventorySnapshot(source)});
+  } else {
     const sources = [...choice.sources].sort((a, b) => Number(b.id === sourceId) - Number(a.id === sourceId));
     let remaining = count;
     for (const source of sources) {
@@ -933,11 +1039,9 @@ export async function reloadAmmo(item, sourceId, requested = Infinity, expected 
       else batches.push({rounds, profile: choice.profile, sourceId: source.id, itemData: inventorySnapshot(source)});
       remaining -= rounds;
     }
-    await stock.commit(batches);
-    void playWeaponSound(item, "reload");
-    combatActionTaken(item.actor, {item, action: "Reload"});
-    return true;
-  });
+  }
+  await stock.commit(batches, weaponUpdate);
+  void playWeaponSound(item, "reload");
 }
 
 export async function unloadAmmo(item, {amount = Infinity, discardUntyped = false, loaded} = {}) {
@@ -1168,7 +1272,7 @@ export function installEquipment(openReload) {
   const prototype = CONFIG.Item.documentClass.prototype;
   wrapMethod(prototype, "canExpendResources", function (original, cost = 1) {
     if (!usesBetterCombatAmmo(this)) return original(cost);
-    return this.system.isMelee || !attackUsesAmmo(this, "ranged") || ammoState(this).rounds >= whole(cost);
+    return this.system.isMelee || !attackUsesAmmo(this, "ranged") || hasAttackAmmo(this, whole(cost));
   });
   wrapMethod(prototype, "consume", function (original, ...args) {
     if (isAmmunition(this)) return this.sheet.render({force: true});

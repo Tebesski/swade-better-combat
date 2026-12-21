@@ -2,7 +2,7 @@ import {attackHitEvaluator} from "./attacks.mjs";
 import {chargeTrigger, equipmentData, firstTraitDieIsOne, powerState, withInventory} from "./equipment.mjs";
 import {MODULE_ID, calledShotFor, optionalFlag, report} from "./shared.mjs";
 import {runPoweredBehaviors} from "./powered-outcomes.mjs";
-import {playPoweredSounds} from "./weapon-sfx.mjs";
+import {playBurnoutSound, playPoweredSounds} from "./weapon-sfx.mjs";
 
 const pending = new Map();
 const calledShotsId = "swade-better-called-shots";
@@ -51,21 +51,24 @@ export async function spendArmorCharges(actor, trigger, id, location = "torso", 
     const event = `${trigger}:${id}`;
     const updates = [];
     const entries = [];
+    const burnedSounds = new Map();
     for (const item of reactiveArmor(actor, trigger, location)) {
       const {available, pack, cost, rules, burnout} = powerState(item, null, trigger);
       const spent = pack?.chargeEvents ?? [];
       if (spent.includes(event)) continue;
       entries.push({item, charged: available, profile: available ? pack.profile : null, rules});
-      const burned = available && rules && burnout && (naturalOne ?? (!!roll && firstTraitDieIsOne(roll)));
+      const burned = trigger === "hit" && available && rules && burnout && (naturalOne ?? (!!roll && firstTraitDieIsOne(roll)));
       if (!available || !(rules ? rules.length : chargeTrigger(item) === trigger && cost)) continue;
       updates.push({_id: item.id, [`flags.${MODULE_ID}.equipment.pack`]: {...pack, burned: burned || pack.burned, charge: burned ? 0 : pack.charge - cost,
         chargeEvents: [...spent.slice(-99), event]}});
+      if (burned) burnedSounds.set(item.id, equipmentData(item).soundBurnout);
     }
     if (!updates.length) return entries;
     const snapshots = trigger === "hit" ? actor.getFlag(MODULE_ID, "poweredArmorHits") ?? [] : null;
     const defense = snapshots && !snapshots.some(entry => entry.id === id && entry.location === location)
       ? snapshotDefense(actor, location) : null;
     const updated = await actor.updateEmbeddedDocuments("Item", updates);
+    if (burnedSounds.size) for (const {id} of updated) playBurnoutSound(burnedSounds.get(id));
     if (defense && updated.length)
       await actor.setFlag(MODULE_ID, "poweredArmorHits", [...snapshots.slice(-99), {id, ...defense}]);
     if (updated.length === updates.length) return entries;

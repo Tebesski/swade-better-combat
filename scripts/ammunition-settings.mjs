@@ -166,7 +166,7 @@ class PowerSettings extends SupplySettings {
             raiseDice: {4: "d4", 6: "d6", 8: "d8", 10: "d10", 12: "d12", 20: "d20"}};
         }))};
     }));
-    return {...context, power: true, rows, requiresPower: data.requiresPower,
+    return {...context, power: true, rows, requiresPower: data.requiresPower, soundBurnout: data.soundBurnout,
       modes: {continuous: "Continuous charge", spend: "Spends charges"},
       conditions: {"": "Any damage result", shaken: "Only on Shaken", wounded: "Only on Wounded"}};
   }
@@ -214,6 +214,7 @@ class PowerSettings extends SupplySettings {
     const key = field.name;
     if (!key || field.checkValidity?.() === false) return field.reportValidity?.();
     if (key === "requiresPower") return this.save(() => ({requiresPower: field.checked}));
+    if (key === "soundBurnout") return this.save(() => ({soundBurnout: field.value.trim()}));
     const actionId = field.closest("[data-power-action]")?.dataset.powerAction;
     const behaviorId = field.closest("[data-power-behavior]")?.dataset.powerBehavior;
     if (!actionId) return;

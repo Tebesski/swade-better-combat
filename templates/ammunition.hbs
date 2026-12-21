@@ -4,7 +4,7 @@
       <img class="profile-img" src="{{displayImg}}" alt="" {{#if editable}}data-action="editImage" data-edit="img"{{/if}}>
       <div class="better-combat-ammo-sheet-identity">
         <input type="text" name="name" value="{{item.name}}" required aria-label="Name">
-        <div class="form-group"><label for="{{item.id}}-price">Price</label><input id="{{item.id}}-price" name="system.price" type="number" min="0" step="any" value="{{system.price}}"></div>
+        <div class="form-group"><label for="{{item.id}}-price">Price</label><input id="{{item.id}}-price" name="system.price" type="number" min="0" step="any" value="{{system.price}}" data-purchase-tier-on-submit></div>
         {{#if showBulk}}
           <label class="form-group"><span>Bulk</span><input type="text" name="flags.swade-grid-inventory.item.bulk.value" value="{{bulk}}"></label>
         {{else}}

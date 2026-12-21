@@ -5,7 +5,7 @@ import {MODULE_ID, attackKind, wrapMethod} from "./shared.mjs";
 import {getActionKey, weaponMeleeReach, weaponRangeInput} from "./equipment.mjs";
 import {isAttachmentToggle} from "./attachments.mjs";
 import {isGearToggle} from "./gear-toggle.mjs";
-import {parseReach, parseTargetRange, rangeBand, rangeValues, reachDistance} from "./targeting-range.mjs";
+import {attackPosition, parseReach, parseTargetRange, rangeBand, rangeValues, reachDistance} from "./targeting-range.mjs";
 import {createTargetingLaser, installTargetingLaserSync} from "./targeting-laser.mjs";
 import {suppressionMacroUuid} from "./suppression-library.mjs";
 import {ALIGNMENTS, TARGET_ICONS as ICONS, renderCrosshairSettings, targetAlignment, targetingAppearance, updateCrosshairOutline} from "./targeting-appearance.mjs";
@@ -14,6 +14,19 @@ let session;
 const usable = token => token?.actor && !token.destroyed && token.visible !== false && token.isVisible !== false
   && (!token.document.hidden || game.user.isGM);
 const boarding = actor => game.modules.get("swade-better-vehicles")?.api?.boardingPerspective?.(actor);
+const crosshairPath = icon => `modules/${MODULE_ID}/assets/${icon}`;
+
+function preloadCrosshairs() {
+  const get = key => game.settings.get(MODULE_ID, key);
+  if (!get("advancedTargeting")) return;
+  const alignments = get("targetingUseOne") ? ["neutral"] : Object.keys(ALIGNMENTS);
+  const icons = new Set(alignments.map(alignment => targetingAppearance(get, alignment).icon));
+  for (const icon of icons) {
+    const image = new Image();
+    image.fetchPriority = "low";
+    image.src = crosshairPath(icon);
+  }
+}
 
 function sourceToken(actor) {
   const vehicle = boarding(actor)?.vehicle.object;
@@ -45,6 +58,10 @@ function requestRange(actor, text) {
 }
 
 export function registerAdvancedTargeting() {
+  const targetingChanged = () => {
+    session?.cancel();
+    preloadCrosshairs();
+  };
   const register = (key, options) => {
     const legacy = "swade-better-setting";
     game.settings.register(legacy, key, {...options, config: false, onChange: undefined});
@@ -54,15 +71,15 @@ export function registerAdvancedTargeting() {
   register("advancedTargeting", {
     name: sbsI18n("swade-better-combat.UI.Advancedtargeting_e1a25a0d3a"), hint: sbsI18n("swade-better-combat.UI.Choosetargetsbeforeitemrollsconsumable_100eebe280"),
     scope: "user", config: true, type: Boolean, default: false,
-    onChange: () => session?.cancel()
+    onChange: targetingChanged
   });
   register("targetingIcon", {
     name: sbsI18n("swade-better-combat.UI.Crosshair_8b3214b0ce"), scope: "user", config: true, type: String,
-    default: "ic_system_target_01.svg", choices: ICONS, onChange: () => session?.cancel()
+    default: "ic_system_target_01.svg", choices: ICONS, onChange: targetingChanged
   });
   register("targetingUseOne", {
     name: sbsI18n("swade-better-combat.UI.Useonecrosshairforall_1b48381f6a"), scope: "user", config: true, type: Boolean, default: true,
-    onChange: () => session?.cancel()
+    onChange: targetingChanged
   });
   register("targetingAnimation", {
     name: sbsI18n("swade-better-combat.UI.Animatecrosshaironhover_25c6e182b8"), scope: "user", config: true, type: Boolean, default: true,
@@ -71,7 +88,7 @@ export function registerAdvancedTargeting() {
   for (const [alignment, {color}] of Object.entries(ALIGNMENTS)) {
     register("targetingIcon-" + alignment, {
       name: sbsI18n("swade-better-combat.UI.Crosshair_8b3214b0ce"), scope: "user", config: true, type: String, choices: ICONS,
-      default: "ic_system_target_01.svg", onChange: () => session?.cancel()
+      default: "ic_system_target_01.svg", onChange: targetingChanged
     });
     register("targetingOutline-" + alignment, {
       name: sbsI18n("swade-better-combat.UI.Outline_eabbf3abaf"), scope: "user", config: true, type: Boolean, default: true, onChange: () => session?.cancel()
@@ -109,6 +126,7 @@ function addRangeField(root, name, value, disabled) {
 
 export function withAdvancedTargeting({actor, item, action = "formula", skill, traitAction = false, skip = false, origin}, execute) {
   if (skip || isAttachmentToggle(action) || isGearToggle(item, action) || !globalThis.canvas?.ready || !actor?.isOwner) return execute();
+  if (item?.type === "weapon" && !String(item.system.range ?? "").trim()) return execute();
   if (item?.system.actions?.additional?.[action]?.uuid === suppressionMacroUuid) return execute();
   const originToken = origin?.parent === canvas.scene && origin.actor === item?.actor && usable(origin.object)
     ? origin.object : null;
@@ -144,7 +162,6 @@ function selectTargets(source, range, item, authorized) {
     cursor.className = "sbs-targeting-cursor";
     cursor.hidden = true;
     const image = document.createElement("img");
-    image.src = `modules/${MODULE_ID}/assets/${game.settings.get(MODULE_ID, "targetingIcon")}`;
     image.alt = "";
     const label = document.createElement("span");
     label.className = "sbs-targeting-range";
@@ -155,6 +172,9 @@ function selectTargets(source, range, item, authorized) {
     const outlines = new Map();
     const controller = new AbortController();
     const {signal} = controller;
+    const syncCrosshair = () => image.classList.toggle("is-ready", image.complete && image.naturalWidth > 0);
+    image.addEventListener("load", syncCrosshair, {signal});
+    image.addEventListener("error", syncCrosshair, {signal});
     let hover;
     let hoverStyle;
     let measurement;
@@ -200,7 +220,8 @@ function selectTargets(source, range, item, authorized) {
       } else resolve(null);
     }
     const current = {cancel: () => finish(false), source, refreshLaser: () => laser?.refresh(), invalidate(document) {
-      if (document?.documentName === "Token" && source.document !== document && hover?.document !== document) return;
+      if (document?.documentName === "Token" && source.document !== document && hover?.document !== document &&
+        attackPosition(source.document) !== document && attackPosition(hover?.document) !== document) return;
       hoverStyle = undefined;
       measurement = undefined;
       if (lastPointer && frame === undefined) frame = requestAnimationFrame(paint);
@@ -236,7 +257,11 @@ function selectTargets(source, range, item, authorized) {
       cursor.style.top = `${event.clientY}px`;
       if (!hoverStyle) {
         const style = hoverStyle = appearance(hover);
-        image.src = `modules/${MODULE_ID}/assets/${style.icon}`;
+        const src = crosshairPath(style.icon);
+        if (image.getAttribute("src") !== src) {
+          image.src = src;
+          syncCrosshair();
+        }
         cursor.style.setProperty("--target-color", hover ? style.color : "#ddd");
         cursor.classList.toggle("has-target", !!hover);
         cursor.classList.toggle("has-outline", !!hover && style.outline);
@@ -245,12 +270,14 @@ function selectTargets(source, range, item, authorized) {
       }
       if (range && hover) {
         // PIXI positions can still change between document updates during movement.
-        const position = [source.x, source.y, hover.x, hover.y];
+        const origin = attackPosition(source.document).object ?? source;
+        const destination = attackPosition(hover.document).object ?? hover;
+        const position = [origin.x, origin.y, destination.x, destination.y];
         if (measurement?.every((value, index) => value === position[index])) return;
         measurement = position;
         const reach = range.reach !== undefined;
         const distance = reach ? Math.max(0, reachDistance(source.document, hover.document) - 1)
-          : canvas.grid.measurePath([source.center, hover.center]).distance;
+          : canvas.grid.measurePath([origin.center, destination.center]).distance;
         const displayDistance = Number.isFinite(distance) ? Number(distance.toFixed(1)) : "—";
         if (reach) {
           label.textContent = `${displayDistance}″ / ${range.reach}″ ${game.i18n.localize("SWADE.Reach")}`;
@@ -296,6 +323,7 @@ function selectTargets(source, range, item, authorized) {
 
 export function installAdvancedTargeting() {
   installTargetingLaserSync();
+  Hooks.once("ready", preloadCrosshairs);
   const actor = CONFIG.Actor.documentClass.prototype;
   for (const method of ["rollSkill", "rollAttribute"]) {
     wrapMethod(actor, method, function(original, trait, options = {}, ...args) {

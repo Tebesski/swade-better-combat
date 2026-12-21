@@ -2,7 +2,7 @@ import {MODULE_ID, report} from "./shared.mjs";
 import {canManageCharge, chargeSupply, compatibleSupplies, discardablePack, equipmentData, isCombatSupply, loadedChargeInfo,
   powerState, servicePack, supplyFits, withInventory} from "./equipment.mjs";
 import {legacyPoweredActions, poweredActionAvailability} from "./powered-actions.mjs";
-import {showSupplyMechanics, supplyDescription, supplySummary} from "./supply-view.mjs";
+import {openPoweredActionDescription, showSupplyMechanics, supplyDescription, supplySummary} from "./supply-view.mjs";
 import {chassisConfig, chassisMod} from "./chassis.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
@@ -109,8 +109,7 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
     const actions = rules.map(rule => ({
       ...rule, state: rule.blocked ? "blocked" : rule.armed ? "armed" : "idle",
       chargeLabel: rule.mode === "continuous" ? "Continuous" : `${rule.chargeCost} ${rule.chargeCost === 1 ? "Charge" : "Charges"}`,
-      hint: rule.automatic ? "Uses charges automatically" : !rule.affordable ? "Unavailable with the currently loaded charge"
-        : rule.armed ? "Toggle off" : "Toggle on"
+      hint: rule.description?.trim() || "No description provided."
     }));
     const reserve = compatibleSupplies(this.item, "pack");
     this.reserveIds = new Set(reserve.map(source => source.id));
@@ -174,6 +173,13 @@ class ChargeManager extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _onRender(context, options) {
     await super._onRender(context, options);
+    this.element.querySelector(".better-combat-charge-actions")?.addEventListener("contextmenu", event => {
+      const row = event.target.closest("[data-power-description]");
+      if (!row) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void openPoweredActionDescription(this.item, row.dataset.powerDescription)?.catch(report);
+    });
     const choice = this.element.querySelector("[data-charge-choice]");
     if (this.restoreChargeFocus) choice?.focus({preventScroll: true});
     this.restoreChargeFocus = false;

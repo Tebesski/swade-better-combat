@@ -1,3 +1,5 @@
+import {attackDistance} from "./targeting-range.mjs";
+
 export const damageBands = ["short", "medium", "long", "extreme"];
 export const shotgunDefaults = {short: "3d6", medium: "2d6", long: "1d6"};
 
@@ -9,9 +11,7 @@ export function damageRangeBand(distance, ranges) {
 }
 
 export function measuredRangeBand(source, target, ranges) {
-  if (!source?.parent || source.parent !== target?.parent || !ranges?.length) return undefined;
-  const distance = source.parent.grid.measurePath([source.getCenterPoint(), target.getCenterPoint()]).distance;
-  return damageRangeBand(distance, ranges);
+  if (ranges?.length >= 3) return damageRangeBand(attackDistance(source, target), ranges);
 }
 
 export function supplyDamageOverride(data) {

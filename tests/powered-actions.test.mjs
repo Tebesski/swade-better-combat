@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {legacyPoweredActions, poweredActionAvailability, poweredDamageFormula, poweredOutcomeMatches, poweredRollChanges, selectPoweredActions} from "../scripts/powered-actions.mjs";
 import {runPoweredBehaviors} from "../scripts/powered-outcomes.mjs";
+import {armedPoweredActions} from "../scripts/equipment.mjs";
+import {openPoweredActionDescription, openSupplyView} from "../scripts/supply-view.mjs";
 
 const rule = (id, overrides = {}) => ({id, name: id, trigger: "attack", mode: "spend", cost: 1, behaviors: [], ...overrides});
 const gear = (poweredActions, overrides = {}) => ({poweredActions, pack: {charge: 5, profile: {capacity: 5, duration: 0, code: "cell"}}, ...overrides});
@@ -107,4 +109,79 @@ test("only the chosen named Action spends charges and its affordability ignores 
   assert.equal(poweredActionAvailability(item, data, true).find(row => row.id === "b").affordable, true);
   const armed = {...release, armed: true};
   assert.deepEqual(selectPoweredActions(gear([activate, armed]), "release", "action", true).rules, [armed]);
+});
+
+test("the HUD charge summary contains only armed actions that can still be used", () => {
+  const data = gear([
+    rule("repulse", {name: "Repulse", description: "Push the target back.", armed: true, automatic: false}),
+    rule("stun", {name: "Stun", armed: false, automatic: false, cost: 2}),
+    rule("automatic", {automatic: true, armed: true, cost: 3}),
+    rule("continuous", {name: "Sustain", armed: true, automatic: false, mode: "continuous", cost: 9, trigger: "damage"}),
+    rule("incompatible", {armed: true, automatic: false, pack: "other"})
+  ], {powered: true});
+  data.pack.profile.duration = 3600;
+  const item = {type: "weapon", system: {}, getFlag: (_scope, key) => key === "equipment" ? data : undefined};
+  const sustain = {id: "continuous", name: "Sustain", description: "", cost: 0};
+  assert.deepEqual(armedPoweredActions(item), [{id: "repulse", name: "Repulse", description: "Push the target back.", cost: 1}, sustain]);
+  data.pack.charge = 3;
+  assert.deepEqual(armedPoweredActions(item), [sustain]);
+  data.pack.burned = true;
+  assert.deepEqual(armedPoweredActions(item), []);
+});
+
+test("a second Loaded Charge click closes or cancels the existing dialog", async t => {
+  let releaseDescription;
+  const windows = [];
+  class Dialog extends EventTarget {
+    constructor(options) { super(); this.options = options; windows.push(this); }
+    async render() { return this; }
+    async close() { this.dispatchEvent(new Event("close")); }
+  }
+  const previous = {game: globalThis.game, foundry: globalThis.foundry};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.game = {i18n: {localize: String}, time: {worldTime: 10}};
+  globalThis.foundry = {utils: {escapeHTML: String}, applications: {api: {DialogV2: Dialog}, ux: {
+    TextEditor: {implementation: {enrichHTML: () => new Promise(resolve => { releaseDescription = resolve; })}}
+  }}};
+  const item = {uuid: "Item.charge-dialog", type: "weapon", system: {}, getFlag: () => data};
+  const data = gear([], {powered: true});
+  data.pack.profile.name = "Cell";
+  await openSupplyView(item, true);
+  assert.equal(windows.length, 1);
+  assert.equal(windows[0].options.window.title, "Loaded charge");
+  await openSupplyView({...item}, true);
+  assert.equal(windows.length, 1);
+  const reopened = await openSupplyView(item, true);
+  assert.equal(windows.length, 2);
+  await reopened.close();
+  data.pack.itemData = {system: {description: "A charge."}};
+  const pending = openSupplyView(item, true);
+  await openSupplyView(item, true);
+  releaseDescription("A charge.");
+  await pending;
+  assert.equal(windows.length, 2);
+});
+
+test("powered action descriptions show plain text and toggle the existing dialog", async t => {
+  const windows = [];
+  class Dialog extends EventTarget {
+    constructor(options) { super(); this.options = options; windows.push(this); }
+    async render() { return this; }
+    async close() { this.dispatchEvent(new Event("close")); }
+  }
+  const previous = {game: globalThis.game, foundry: globalThis.foundry};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.game = {i18n: {localize: String}};
+  globalThis.foundry = {utils: {escapeHTML: value => value.replaceAll("<", "&lt;").replaceAll(">", "&gt;")},
+    applications: {api: {DialogV2: Dialog}}};
+  const item = {uuid: "Item.powered-dialog", type: "weapon", getFlag: () => gear([rule("pulse", {name: "Pulse", description: "Line one.\n<Line two.>"})])};
+  const dialog = await openPoweredActionDescription(item, "pulse");
+  assert.equal(dialog.options.window.title, "Pulse");
+  assert.match(dialog.options.content, /Line one\.\n&lt;Line two\.&gt;/);
+  await openPoweredActionDescription({...item}, "pulse");
+  assert.equal(windows.length, 1);
+  const reopened = await openPoweredActionDescription(item, "pulse");
+  assert.notEqual(reopened, dialog);
+  await reopened.close();
+  assert.equal(openPoweredActionDescription(item, "missing"), undefined);
 });

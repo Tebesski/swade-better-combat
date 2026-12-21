@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {applyWounds, bleedingOutcome, stabilisationResult, woundApplication} from "../scripts/incapacitation.mjs";
+import {applyWounds, bleedingOutcome, installIncapacitation, stabilisationResult, waitForIncapacitation, woundApplication} from "../scripts/incapacitation.mjs";
 import {injuryDuration} from "../scripts/injuries.mjs";
 
 test("a full Wound track records overflow without increasing the stored Wounds", () => {
@@ -14,6 +14,58 @@ test("a refused Wound update stops damage processing before Incapacitation", asy
   const actor = {name: "QA character", system: {wounds: {value: 2, max: 3}}, update: async () => undefined};
   await assert.rejects(applyWounds(actor, null, 2), /prevented the Wound update/);
   assert.equal(actor.system.wounds.value, 2);
+});
+
+test("removing multiple Incapacitated effects clears automatic Defeated once and preserves fatal defeat", async t => {
+  const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game, Hooks: globalThis.Hooks, ui: globalThis.ui};
+  t.after(() => Object.assign(globalThis, previous));
+  const hooks = new Map(), errors = [];
+  const scope = "swade-better-combat";
+  const actor = {uuid: "Actor.qa", documentName: "Actor", type: "npc", isOwner: true, effects: []};
+  const user = {id: "gm"};
+  const entry = {id: "combatant", actor, defeated: true, canUserModify: () => true, getFlag: () => entry.defeated};
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}, statusEffects: {incapacitated: {}, dead: {}},
+    ActiveEffect: {documentClass: class {}}, Item: {documentClass: class {}}, queries: {}};
+  globalThis.game = {user, users: {activeGM: user}, swade: {effectCallbacks: new Map()}, combats: [{
+    combatants: [entry], async updateEmbeddedDocuments(_type, [update]) { entry.defeated = update.defeated; }
+  }]};
+  globalThis.Hooks = {on(event, handler) { hooks.set(event, [...hooks.get(event) ?? [], handler]); }};
+  globalThis.ui = {notifications: {error: message => errors.push(message)}};
+  installIncapacitation();
+  const incap = {parent: actor, statuses: new Set(["incapacitated"])};
+  let deletes = 0;
+  const defeat = {active: true, statuses: new Set(["dead", "incapacitated"]), flags: {[scope]: {incapacityDefeat: true}},
+    async delete() {
+      deletes++;
+      await new Promise(resolve => setImmediate(resolve));
+      if (!actor.effects.includes(this)) throw new Error('ActiveEffect "dead000000000000" does not exist!');
+      actor.effects = actor.effects.filter(effect => effect !== this);
+    }};
+  const removed = (effect, options = {}) => hooks.get("deleteActiveEffect").forEach(hook => hook(effect, options, user.id));
+  const flush = async () => {
+    await waitForIncapacitation(actor);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  actor.effects = [defeat];
+  removed(incap, {revertingDamage: true});
+  await flush();
+  assert.equal(deletes, 0);
+
+  removed(incap);
+  removed({...incap});
+  await flush();
+  assert.equal(deletes, 1);
+  assert.equal(entry.defeated, false);
+  assert.deepEqual(errors, []);
+
+  defeat.flags[scope].fatal = true;
+  actor.effects = [defeat];
+  entry.defeated = true;
+  removed(incap);
+  await flush();
+  assert.deepEqual(actor.effects, [defeat]);
+  assert.equal(entry.defeated, true);
 });
 
 test("automatic overflow commits the status and fires its cue while recovery work is still pending", async t => {

@@ -1,7 +1,7 @@
 import {MODULE_ID, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
 import {mountParent, requiresTwoHands} from "./attachments.mjs";
 import {freeAttackReach, opponents, voluntarySegment} from "./reactions.mjs";
-import {reachDistance} from "./targeting-range.mjs";
+import {attackPosition, reachDistance} from "./targeting-range.mjs";
 
 export {hasCombatEdge};
 
@@ -17,6 +17,8 @@ export function actingToken(actor) {
 }
 
 export function adjacentTokens(source, target, spaces) {
+  source = attackPosition(source);
+  target = attackPosition(target);
   const grid = source.parent?.grid;
   if (!grid?.isSquare) return reachDistance(source, target) <= 1;
   if (source.parent !== target.parent || source.level !== target.level) return false;

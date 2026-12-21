@@ -4,13 +4,13 @@ import {installAttacks, attackOutcome, attackRollShots, attackSource, copyAttack
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
 import {maneuverDamageModifiers, registerManeuvers} from "./maneuvers.mjs";
-import {ammoChoices, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
+import {ammoChoices, armedPoweredActions, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
   isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reachFromFlags, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponMeleeReach, weaponRangeInput,
   withInventory} from "./equipment.mjs";
 import {canManageAmmo, isAmmunitionDrop, promptAmmunitionDrop} from "./ammunition-manager.mjs";
 import {manageEquipment, openReload, renderEquipment} from "./equipment-ui.mjs";
 import {openChargeManager, openPack} from "./charge-manager.mjs";
-import {openSupplyView} from "./supply-view.mjs";
+import {openPoweredActionDescription, openSupplyView} from "./supply-view.mjs";
 import {installIllumination, registerIllumination} from "./illumination.mjs";
 import {installTurnActions, registerTurnActions} from "./turn-actions.mjs";
 import {installIncapacitation, waitForIncapacitation} from "./incapacitation.mjs";
@@ -99,7 +99,7 @@ Hooks.once("setup", () => {
     rollAdjustment, rollAttackDamage, spendStationResources, maneuverDamageModifiers, damageProfiles, damageOptions, weaponDamageFormula, bonusDamageFormula, calculateDamage, damageTargets,
     resolveMessageDamage, damageBreakdown, ammunitionNote, canApplyDamage, applyWounds, canManageAmmo, isAmmunitionSupply,
     isAmmunitionDrop, promptAmmunitionDrop, isMagazineShotDrop, promptMagazineShotDrop, canUnloadMagazine, unloadMagazineShots,
-    loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, chassisCarryMultiplier, loadedChargeInfo, canManageCharge, openChargeManager, openSupplyView,
+    loadedAmmoInfo, ammoChoices, supplyFits, openReload, reloadAmmo, unloadAmmo, openPack, servicePack, mountParent, chassisCarryMultiplier, loadedChargeInfo, armedPoweredActions, canManageCharge, openChargeManager, openSupplyView, openPoweredActionDescription,
     manageEquipment, canManageAttachments, openAttachments, bindAttachmentPreload, canDropAttachment, promptInstallAttachment, requiresTwoHands,
     editAttachmentEffect, aim, suppressionCosts, suppressiveFire, supportsSuppression, reachFromFlags, weaponMeleeReach, weaponRangeInput,
     poweredEquipment: Object.freeze({chassisConfig, chassisMod, chassisOperating, attachedItems, attachmentEnabled, withInventory, combatActionTaken}),

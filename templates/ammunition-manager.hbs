@@ -6,14 +6,18 @@
     {{#if canEject}}<button type="button" class="icon" data-action="eject" aria-label="Unload ammunition" data-tooltip="Unload ammunition"><i class="fa-solid fa-eject" aria-hidden="true"></i></button>{{/if}}
   </header>
   {{#if choices.length}}
-    <label class="form-group stacked"><span>Ammunition</span>
-      <select name="variant" {{#unless canPick}}disabled{{/unless}}>
-        {{#unless hasLoadable}}<option value="" selected disabled>No loadable ammunition</option>{{/unless}}
-        {{#each choices}}
-          <option value="{{key}}" {{#if selected}}selected{{/if}} {{#if blocked}}disabled{{/if}}>{{name}} · {{stockLabel}}{{#if blocked}} · Over limit{{/if}}</option>
-        {{/each}}
-      </select>
-    </label>
+    <div class="form-group stacked">
+      <span>Ammunition</span>
+      <div class="better-combat-ammo-choice">
+        <select name="variant" aria-label="Ammunition" {{#unless canPick}}disabled{{/unless}}>
+          {{#unless hasLoadable}}<option value="" selected disabled>No loadable ammunition</option>{{/unless}}
+          {{#each choices}}
+            <option value="{{key}}" {{#if selected}}selected{{/if}} {{#if blocked}}disabled{{/if}}>{{name}} · {{stockLabel}}{{#if blocked}} · Over limit{{/if}}</option>
+          {{/each}}
+        </select>
+        <input type="checkbox" name="defaultAmmo" aria-label="Default ammunition" data-tooltip="Default ammunition" {{checked isDefault}} {{#unless hasLoadable}}disabled{{/unless}}>
+      </div>
+    </div>
     {{#if changes}}<p class="hint">{{changes}}</p>{{/if}}
     {{#if canApply}}{{#unless fixedAmount}}
       <label class="form-group"><span>Rounds</span>

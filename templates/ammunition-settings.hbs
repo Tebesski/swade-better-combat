@@ -28,11 +28,13 @@
   </fieldset>
   {{#unless chargesOnly}}
   <label class="better-combat-toggle"><input type="checkbox" name="requiresPower" {{checked requiresPower}}> Requires a charge to function</label>
+  <label class="form-group stacked"><span>Burnout SFX</span><file-picker type="audio" name="soundBurnout" value="{{soundBurnout}}" placeholder="burnout*.ogg"></file-picker></label>
     {{#each rows}}
       <details class="better-combat-powered-action" data-power-action="{{id}}" data-open-key="{{id}}" {{#if open}}open{{/if}}>
         <summary>{{name}}</summary>
         <div class="better-combat-power-fields standard-form">
         <label class="form-group stacked"><span>Name</span><input type="text" name="name" value="{{name}}" required></label>
+        <label class="form-group stacked"><span>Description</span><textarea name="description" rows="3">{{description}}</textarea></label>
         <div class="better-combat-charge-timing{{#if spends}} spends{{/if}}">
           <label class="form-group stacked"><span>Charge use</span><select name="mode">{{selectOptions ../modes selected=mode}}</select></label>
           {{#if spends}}<label class="form-group stacked"><span>Charges per use</span><input type="number" name="cost" min="{{#if legacy}}0{{else}}1{{/if}}" step="1" value="{{cost}}" required></label>{{/if}}
@@ -49,7 +51,7 @@
         </div>
         <div class="better-combat-power-toggles">
           <label class="better-combat-toggle"><input type="checkbox" name="automatic" {{checked automatic}}> Automatic charge use</label>
-          <label class="better-combat-toggle"><input type="checkbox" name="burnout" {{checked burnout}}> Burns out on a natural 1</label>
+          <label class="better-combat-toggle"><input type="checkbox" name="burnout" {{checked burnout}}> Burns out on a natural 1 on an attack trait die</label>
           {{#unless enabled}}<label class="better-combat-toggle"><input type="checkbox" name="enabled"> Enable this action</label>{{/unless}}
         </div>
         {{#each behaviors}}

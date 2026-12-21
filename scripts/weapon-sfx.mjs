@@ -116,6 +116,10 @@ export function playPoweredSounds(rules, key) {
   }
 }
 
+export function playBurnoutSound(src) {
+  if (src) void playCombatSound(src, {broadcast: true}).catch(error => console.warn(MODULE_ID + " | Burnout sound", error));
+}
+
 const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
 const inputs = data => Object.entries(events).map(([key, label]) =>
   `<label><span>${label}</span><file-picker type="audio" name="${key}" value="${escape(data?.[key])}" placeholder="assets/sfx/*.ogg"></file-picker></label>`).join("");

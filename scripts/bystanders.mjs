@@ -1,6 +1,7 @@
 import {MODULE_ID, calledShotFor, report} from "./shared.mjs";
 import {adjacentTokens} from "./combat-positions.mjs";
 import {measuredRangeBand} from "./range-damage.mjs";
+import {attackPosition} from "./targeting-range.mjs";
 
 const setting = "trademarkPreventsBystanders";
 const pending = new Map();
@@ -60,11 +61,12 @@ export function missedBystanderDice(dice, {rof = 1, shotgun, bonus, tn}) {
 }
 
 function crossesFootprint(source, target, candidate) {
-  const a = source.getCenterPoint(), b = target.getCenterPoint(), c = candidate.getCenterPoint();
+  const footprint = attackPosition(candidate);
+  const a = attackPosition(source).getCenterPoint(), b = attackPosition(target).getCenterPoint(), c = footprint.getCenterPoint();
   const dx = b.x - a.x, dy = b.y - a.y;
   const progress = ((c.x - a.x) * dx + (c.y - a.y) * dy) / (dx * dx + dy * dy);
   if (!(progress > 0 && progress < 1)) return false;
-  const {width, height} = candidate.getSize();
+  const {width, height} = footprint.getSize();
   return Math.abs(c.x - a.x - dx * progress) <= width / 2 && Math.abs(c.y - a.y - dy * progress) <= height / 2;
 }
 

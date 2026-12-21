@@ -6,8 +6,8 @@ import {openChargeManager} from "./charge-manager.mjs";
 import {editWeaponSounds} from "./weapon-sfx.mjs";
 import {openAmmunitionSettings, openPowerSettings} from "./ammunition-settings.mjs";
 import {renderGearToggle} from "./gear-toggle-ui.mjs";
-import {ammoState, canManageCharge, equipmentData, loadedAmmoRange, powerState, shotgunDamage,
-  usesBetterCombatAmmo, whole} from "./equipment.mjs";
+import {ammoCapacity, ammoState, canManageCharge, equipmentData, loadedAmmoRange, powerState, shotgunDamage,
+  usesBetterCombatAmmo} from "./equipment.mjs";
 import {shotgunDefaults, validDamageFormula} from "./range-damage.mjs";
 import {supportsSuppression} from "./suppressive-fire.mjs";
 
@@ -177,6 +177,19 @@ export function renderEquipment(app, root) {
       if (item.system.isRanged) toggle("disableAmmo", "Don't use Better Combat ammunition");
       else toggle("trackAmmo", "Uses ammunition");
       if (item.system.isRanged) renderShotgun(item, panel, editable);
+      if (trackAmmo) {
+        const label = document.createElement("label");
+        label.className = "better-combat-toggle";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = data.autoReload === true;
+        input.disabled = !editable;
+        label.title = "Load compatible ammunition as part of the attack, including while Running.";
+        input.addEventListener("change", () => activate(item, input,
+          () => item.setFlag(MODULE_ID, "equipment.autoReload", input.checked)));
+        label.append(input, "Auto-reload");
+        panel.append(label);
+      }
       if (item.system.isRanged && item.system.shots > 0) {
         const label = document.createElement("label");
         label.className = "better-combat-toggle";
@@ -206,7 +219,7 @@ export function renderEquipment(app, root) {
           current.remove();
         }
         root.querySelector(".loaded-ammo")?.remove();
-        hint(`${ammo.rounds} / ${whole(item.system.shots)} · ${ammo.profile?.name ?? (ammo.rounds ? "Untyped rounds" : "Empty magazine")}`);
+        hint(`${ammo.rounds} / ${ammoCapacity(item)} · ${ammo.profile?.name ?? (ammo.rounds ? "Untyped rounds" : "Empty magazine")}`);
         button("Ammunition settings", () => openAmmunitionSettings(item));
         if (canManageAmmo(item)) button("Manage ammunition", () => openReload(item));
       }

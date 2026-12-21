@@ -257,7 +257,7 @@ test("range penalties affect the selected band and keep cover modifiers", () => 
   assert.deepEqual(modifiers, [cover, {label: "Long", value: -1}]);
 });
 
-test("the Sledge spends one accumulator on damage, arming Stun Charge and keeping the d6 raise", async () => {
+test("the Sledge spends its damage charge, keeping the d6 raise and ignoring natural 1s on damage dice", async () => {
   const {actor, create} = inventory();
   const profile = {kind: "pack", code: BREACHING_ACCUMULATOR, name: "Accumulator", ap: 2, flags: [], heavy: true, capacity: 1};
   const weapon = create("sledge", "weapon", {bonusDamageDie: 6, ap: 0, actions: {additional: {stunCharge: STUN_CHARGE_ACTION}}},
@@ -270,10 +270,12 @@ test("the Sledge spends one accumulator on damage, arming Stun Charge and keepin
   };
   const handlers = new Map();
   globalThis.Hooks = {on: (name, hook) => handlers.set(name, hook)};
-  globalThis.game = {swade: {itemChatCardHelper: {}}, user: {targets: new Set()}};
+  globalThis.game = {swade: {itemChatCardHelper: {}, dice: {WildDie: class {}}}, user: {targets: new Set()}};
+  globalThis.ui = {notifications: {warn: text => assert.fail(text)}};
   globalThis.foundry = {utils: {mergeObject: (base, update) => ({...base, ...update})}};
   class DamageRoll {
     terms = [{options: {}}];
+    dice = [{results: [{result: 1}]}];
     async toMessage() {}
   }
   class Item {
@@ -308,6 +310,14 @@ test("the Sledge spends one accumulator on damage, arming Stun Charge and keepin
   assert.equal(depleted.additionalMods[0].value, "+1d6x");
   assert.equal(depleted.betterCombatDamage.stunCharge, false);
   assert.equal(writes, 1);
+
+  weapon.flags.equipment.pack.charge = 3;
+  weapon.flags.equipment.poweredActions = [{id: "boost", trigger: "damage", mode: "spend", cost: 1,
+    automatic: true, burnout: true}];
+  await Item.prototype.rollDamage.call(weapon, settings);
+  assert.equal(weapon.flags.equipment.pack.charge, 2);
+  assert.equal(!!weapon.flags.equipment.pack.burned, false);
+  assert.equal(writes, 2);
 });
 
 test("attack mode spends its configured cost once and leaves the attack's damage bonuses available", async () => {
@@ -420,6 +430,39 @@ test("armor only runs charged effects for accepted updates and saves defense onc
   assert.deepEqual(entries.map(entry => [entry.item.id, entry.charged]), [["one", true]]);
   assert.deepEqual(actor.items.map(item => item.flags.equipment.pack.charge), [1, 2]);
   assert.equal(saved.poweredArmorHits[0].toughness, 9);
+});
+
+test("reactive armor spends charges on a damage die of 1 and plays SFX only on an actual burnout", async t => {
+  const {actor, create} = inventory();
+  const packPath = "flags.swade-better-combat.equipment.pack";
+  const equipment = {powered: true, soundBurnout: "vest-burnout.ogg", pack: {id: "cell", charge: 3, profile: {kind: "pack", capacity: 3}},
+    poweredActions: ["hit", "damage-taken"].map(trigger => ({
+      id: trigger, trigger, mode: "spend", cost: 1, burnout: true, automatic: true
+    }))};
+  const armor = create("vest", "armor", {locations: {torso: true}}, {equipment});
+  armor.isReadied = true;
+  actor.system = {};
+  actor.getFlag = () => undefined;
+  actor.updateEmbeddedDocuments = async (_type, [update]) => {
+    equipment.pack = update[packPath];
+    return [armor];
+  };
+  globalThis.game = {modules: new Map(), swade: {dice: {WildDie: class {}}}};
+  const previous = globalThis.foundry;
+  t.after(() => { globalThis.foundry = previous; });
+  const sounds = [];
+  globalThis.foundry = {...previous, audio: {AudioHelper: {async play({src}, broadcast) { sounds.push([src, broadcast]); }}}};
+  const roll = {terms: [], dice: [{results: [{result: 1}]}]};
+
+  await spendArmorCharges(actor, "damage-taken", "damage", "torso", roll);
+  assert.equal(equipment.pack.charge, 2);
+  assert.equal(!!equipment.pack.burned, false);
+  assert.deepEqual(sounds, []);
+
+  await spendArmorCharges(actor, "hit", "attack", "torso", roll);
+  assert.equal(equipment.pack.charge, 0);
+  assert.equal(equipment.pack.burned, true);
+  assert.deepEqual(sounds, [["vest-burnout.ogg", true]]);
 });
 
 test("Suppressive Fire spends on-hit armor charges only for selected casualties", async () => {

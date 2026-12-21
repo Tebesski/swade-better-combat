@@ -1,6 +1,6 @@
 import {MODULE_ID, report} from "./shared.mjs";
-import {ammoChoices, ammoLoadPlan, ammoState, ammoStockSnapshot, isCombatSupply, isShot, reloadAmmo, supplyData, supplyFits, supplyIdentity,
-  unloadAmmo, usesBetterCombatAmmo, whole} from "./equipment.mjs";
+import {ammoCapacity, ammoChoices, ammoLoadPlan, ammoState, ammoStockSnapshot, equipmentData, isCombatSupply, isShot, reloadAmmo, supplyData, supplyFits, supplyIdentity,
+  unloadAmmo, usesBetterCombatAmmo} from "./equipment.mjs";
 import {magazineNames} from "./magazine-profile.mjs";
 import {supplySummary} from "./supply-view.mjs";
 import {attachedItems} from "./attachments.mjs";
@@ -10,7 +10,7 @@ const windows = new WeakMap();
 
 export function canManageAmmo(item) {
   return !!(item?.isOwner && item.actor?.isOwner && usesBetterCombatAmmo(item)
-    && (whole(item.system.shots) || ammoState(item).batches.length));
+    && (ammoCapacity(item) || ammoState(item).batches.length));
 }
 
 export function isAmmunitionDrop(weapon, source) {
@@ -74,12 +74,16 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
     const state = ammoState(this.item);
     const {rounds, profile, magazine} = state;
     const loaded = ammoStockSnapshot(state);
-    const capacity = whole(this.item.system.shots);
+    const capacity = ammoCapacity(this.item);
     const {variant} = loaded;
+    const {defaultAmmoVariant} = equipmentData(this.item);
     const stock = ammoChoices(this.item, {includeBlocked: true});
     const loadable = stock.filter(choice => !choice.exceedsLimit);
     this.supplyIds = new Set(stock.flatMap(choice => choice.sources.map(source => source.id)));
-    const selected = loadable.find(choice => choice.key === this.variant) ?? loadable.find(choice => choice.variant === variant) ?? loadable[0];
+    const selected = loadable.find(choice => choice.key === this.variant)
+      ?? loadable.find(choice => choice.variant === defaultAmmoVariant && choice.reserve > 0)
+      ?? loadable.find(choice => choice.variant === defaultAmmoVariant)
+      ?? loadable.find(choice => choice.variant === variant) ?? loadable[0];
     const topUp = !magazine && !selected?.magazine && selected?.variant === variant;
     const maximum = selected?.magazine ? selected.rounds
       : Math.max(0, Math.min(selected?.reserve ?? 0, capacity - (topUp ? rounds : 0)));
@@ -96,7 +100,7 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
           `${choice.rounds}/${choice.capacity} rounds${choice.quantity > 1 ? ` ×${choice.quantity}` : ""}`].filter(Boolean).join(" · ")
           : `${choice.reserve} available`}));
     return {rounds, capacity, loadedName, loadedShot, canEject, canPick: stock.length > 1 || choices.some(choice => choice.blocked), hasLoadable: !!selected,
-      choices,
+      choices, isDefault: !!selected && selected.variant === defaultAmmoVariant,
       maximum, amount, changes, fixedAmount, canApply,
       note: canApply ? "" : rounds && !profile ? "Eject the untyped rounds to reload."
         : !capacity ? "Set the magazine capacity on the weapon sheet."
@@ -139,6 +143,9 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
       this.restoreVariantFocus = true;
       void this.render().catch(report);
     });
+    this.element.querySelector('[name="defaultAmmo"]')?.addEventListener("change", event => {
+      void this.setDefaultAmmo(event.target).catch(report);
+    });
     const amount = this.element.querySelector('[name="rounds"]');
     amount?.addEventListener("input", event => { this.amount = event.target.value; });
     const variant = this.element.querySelector('[name="variant"]:enabled');
@@ -148,6 +155,23 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
     this.focusEject = false;
     this.restoreAmountFocus = false;
     this.restoreVariantFocus = false;
+  }
+
+  async setDefaultAmmo(control) {
+    const {selected} = this.preview;
+    if (this.busy || !selected || !canManageAmmo(this.item)) return;
+    this.busy = control.disabled = true;
+    this.variant = selected.key;
+    try {
+      if (control.checked) await this.item.setFlag(MODULE_ID, "equipment.defaultAmmoVariant", selected.variant);
+      else await this.item.unsetFlag(MODULE_ID, "equipment.defaultAmmoVariant");
+    } finally {
+      this.busy = false;
+      if (this.rendered) {
+        await this.render();
+        this.element.querySelector('[name="defaultAmmo"]')?.focus();
+      }
+    }
   }
 
   async _onClose(options) {

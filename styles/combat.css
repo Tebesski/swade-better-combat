@@ -54,6 +54,12 @@
 .better-combat-ammo-note { margin-block: .35rem; padding-inline-start: .5rem; border-inline-start: 2px solid currentColor; }
 .better-combat-ammo-note > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .better-combat-ammo-manager p { margin: 0; }
+.better-combat-ammo-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+}
 .better-combat-ammo-loaded {
   display: flex;
   align-items: center;
@@ -203,6 +209,8 @@
 .better-combat-charge-actions button[data-state="blocked"] {
   background-image: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, currentColor 12%, transparent) 5px 6px);
 }
+.better-combat-charge-actions button:disabled { pointer-events: none; }
+.better-combat-powered-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 .better-combat-charge-actions button:not(:disabled):hover { background-color: var(--button-background-color); color: var(--button-text-color); }
 .better-combat-charge-actions button:not(:disabled):hover .better-combat-charge-action-name { color: var(--color-text-accent); }
 .better-combat-charge-indicator {

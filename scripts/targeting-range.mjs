@@ -22,8 +22,9 @@ export function rangeNumber(text, values = {}) {
       return result;
     }
     if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(token ?? "")) return Number(token);
-    const key = token?.replace(/^@/, "").toLowerCase();
-    const value = values[key];
+    const path = token?.replace(/^@/, "");
+    const key = path?.toLowerCase();
+    const value = values[key] ?? values.systemValue?.(path);
     if (!Number.isFinite(value)) throw new Error(sbsI18n("swade-better-combat.UI.Unknownrangevalue_4c867e4f5c"));
     return value;
   }
@@ -62,10 +63,21 @@ export function rangeValues(actor, labels = {}) {
       else if (value && typeof value === "object") numericData(value, path + ".", depth + 1);
     }
   }
-  numericData(actor?.getRollData?.(false));
+  const rollData = actor?.getRollData?.(false);
+  numericData(rollData);
+  values.systemValue = path => {
+    if (!path?.startsWith("system.") || !rollData) return undefined;
+    const value = foundry.utils.getProperty(rollData, path);
+    if (typeof value === "boolean") return Number(value);
+    if (typeof value === "string" && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value.trim())) return Number(value);
+    return value;
+  };
   for (const [alias, attribute] of Object.entries(ATTRIBUTES)) {
     const die = actor?.system?.attributes?.[attribute]?.die;
-    if (die) values[alias] = Math.min(die.sides, 12) + (Number(die.modifier) || 0) + Math.max(0, (die.sides - 12) / 2);
+    if (die) {
+      const value = Math.min(die.sides, 12) + (Number(die.modifier) || 0) + Math.max(0, (die.sides - 12) / 2);
+      values[alias] = values["attribute." + attribute] = value;
+    }
   }
   for (const [attribute, label] of Object.entries(labels)) {
     if (values[attribute] && /^[a-z_][\w.]*$/i.test(label)) values[label.toLowerCase()] = values[attribute];
@@ -111,10 +123,20 @@ function occupiedCenters(token, position, grid, cache) {
 
 const currentPosition = Object.freeze({});
 
+export function attackPosition(token) {
+  return globalThis.game?.modules?.get("swade-better-vehicles")?.api?.boardedVehicle?.(token) ?? token;
+}
+
+export function attackDistance(source, target) {
+  const origin = attackPosition(source), destination = attackPosition(target);
+  if (!origin || !destination || (origin.parent && destination.parent && origin.parent !== destination.parent)) return Infinity;
+  const scene = origin.parent ?? destination.parent;
+  return scene?.grid.measurePath([origin.getCenterPoint(), destination.getCenterPoint()], {})?.distance ?? Infinity;
+}
+
 export function reachDistance(source, target, from = currentPosition, to = currentPosition, cache) {
-  const boardedVehicle = globalThis.game?.modules?.get("swade-better-vehicles")?.api?.boardedVehicle;
-  if (from === currentPosition) source = boardedVehicle?.(source) ?? source;
-  if (to === currentPosition) target = boardedVehicle?.(target) ?? target;
+  if (from === currentPosition) source = attackPosition(source);
+  if (to === currentPosition) target = attackPosition(target);
   const grid = source.parent?.grid;
   if (!grid || source.parent !== target.parent) return Infinity;
   const unit = grid.distance || 1;

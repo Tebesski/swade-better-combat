@@ -11,9 +11,13 @@ const woundWrites = new Map();
 const inventoryId = "swade-grid-inventory";
 const defeatedId = () => CONFIG.specialStatusEffects.DEFEATED;
 const creature = actor => ["character", "npc"].includes(actor?.type);
-const status = (actor, id) => actor.effects.find(effect => effect.statuses.has(id)
-  && (id !== INCAPACITATED || (!effect.statuses.has(defeatedId()) && !effect.flags?.[MODULE_ID]?.stunCharge)));
+function status(actor, id) {
+  const matches = effect => effect.statuses.has(id)
+    && (id !== INCAPACITATED || (!effect.statuses.has(defeatedId()) && !effect.flags?.[MODULE_ID]?.stunCharge));
+  return actor.effects.find(effect => effect.active && matches(effect)) ?? actor.effects.find(matches);
+}
 const automated = effect => effect?.flags?.[MODULE_ID]?.incapacityDefeat;
+const removableDefeat = effect => automated(effect) && !effect.flags[MODULE_ID].fatal;
 const definition = id => CONFIG.statusEffects[id] ?? CONFIG.statusEffects.find(effect => effect.id === id);
 const edge = (actor, swid) => actor.items.some(item => item.type === "edge" && item.system.swid === swid);
 const recovery = actor => actor.flags?.[MODULE_ID]?.recovery ?? {};
@@ -86,6 +90,11 @@ async function markCombatants(actor, active) {
     }
     if (updates.length) await combat.updateEmbeddedDocuments("Combatant", updates);
   }
+}
+
+function syncCombatants(actor) {
+  const defeat = status(actor, defeatedId());
+  return markCombatants(actor, !!status(actor, INCAPACITATED)?.active || !!(defeat && !removableDefeat(defeat)));
 }
 
 async function markDefeated(actor, fatal = false) {
@@ -410,9 +419,18 @@ export function installIncapacitation() {
     const active = status(actor, INCAPACITATED)?.active;
     const defeat = status(actor, defeatedId());
     const handling = transitions.has(actor.uuid);
-    if (!handling && (game.users.activeGM?.id ?? userId) === game.user.id) {
-      await markCombatants(actor, !!active || !!(defeat && (!automated(defeat) || defeat.flags?.[MODULE_ID]?.fatal)));
+    const managesCombatants = (game.users.activeGM?.id ?? userId) === game.user.id;
+    if (!active && game.user.id === userId && actor.isOwner && removableDefeat(defeat)) {
+      await queue(transitions, actor, async () => {
+        // Several effects can be removed in a single document update.
+        if (status(actor, INCAPACITATED)?.active) return;
+        const current = status(actor, defeatedId());
+        if (removableDefeat(current)) await current.delete();
+        if (managesCombatants) await syncCombatants(actor);
+      });
+      return;
     }
+    if (!handling && managesCombatants) await syncCombatants(actor);
     if (game.user.id !== userId || !actor.isOwner || handling || transitions.has(actor.uuid)) return;
     if (active) await queue(transitions, actor, async () => {
       if (!status(actor, INCAPACITATED)?.active) return;
@@ -421,11 +439,16 @@ export function installIncapacitation() {
       const dropped = await fallProne(actor);
       if (actor.isWildcard) await postOutcome(actor, fallParagraph(foundry.utils.escapeHTML(actor.name), dropped));
     });
-    else if (automated(defeat) && !defeat.flags?.[MODULE_ID]?.fatal) await defeat.delete();
   }
-  Hooks.on("createActiveEffect", (effect, _options, userId) => { void sync(effect, userId, true).catch(report); });
-  Hooks.on("updateActiveEffect", (effect, changes, _options, userId) => { void sync(effect, userId, changes.disabled === false).catch(report); });
-  Hooks.on("deleteActiveEffect", (effect, _options, userId) => { void sync(effect, userId).catch(report); });
+  Hooks.on("createActiveEffect", (effect, options, userId) => {
+    if (!options.revertingDamage) void sync(effect, userId, true).catch(report);
+  });
+  Hooks.on("updateActiveEffect", (effect, changes, options, userId) => {
+    if (!options.revertingDamage) void sync(effect, userId, changes.disabled === false).catch(report);
+  });
+  Hooks.on("deleteActiveEffect", (effect, options, userId) => {
+    if (!options.revertingDamage) void sync(effect, userId).catch(report);
+  });
   Hooks.on("canvasReady", canvas => {
     if (game.users.activeGM?.id !== game.user.id) return;
     for (const actor of new Set(canvas.tokens.placeables.map(token => token.actor))) {

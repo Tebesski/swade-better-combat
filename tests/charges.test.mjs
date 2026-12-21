@@ -314,6 +314,41 @@ test("timed energy expires at the world-time boundary and survives unloading wit
   assert.equal(powerState(weapon, "damage", "damage").allowed, true);
 });
 
+test("a charge plays its wildcard burnout sound once, after its burnout has been saved", async t => {
+  const {actor, weapon, source, loaded} = fixture();
+  const previous = {ui: globalThis.ui, CONFIG: globalThis.CONFIG};
+  t.after(() => Object.assign(globalThis, previous));
+  const sounds = [];
+  const warnings = [];
+  const path = "test-assets/burnout*.ogg";
+  globalThis.ui = {notifications: {warn: message => warnings.push(message)}};
+  globalThis.CONFIG = {ux: {FilePicker: {async browse(_source, pattern, options) {
+    assert.equal(pattern, path);
+    assert.equal(options.wildcard, true);
+    return {files: ["test-assets/burnout1.ogg"]};
+  }}}};
+  game.swade = {dice: {WildDie: class {}}};
+  foundry.audio = {AudioHelper: {async play({src}, broadcast) {
+    assert.equal(loaded().burned, true);
+    sounds.push([src, broadcast]);
+  }}};
+  await servicePack(weapon, "install", source.id);
+  equipmentData(weapon).soundBurnout = path;
+  const attack = {packId: loaded().id, burnout: true};
+  const roll = {terms: [], dice: [{results: [{result: 1}]}]};
+  const update = actor.updateEmbeddedDocuments;
+  actor.updateEmbeddedDocuments = async () => [];
+  await assert.rejects(commitAttack(weapon, attack, roll), /prevented/);
+  assert.equal(loaded().burned, false);
+  assert.deepEqual(sounds, []);
+  actor.updateEmbeddedDocuments = update;
+  assert.equal(await commitAttack(weapon, attack, roll), "Mana Accumulator");
+  await commitAttack(weapon, attack, roll);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sounds, [["test-assets/burnout1.ogg", true]]);
+  assert.equal(warnings.length, 1);
+});
+
 test("the Manablade spends on a successful attack once and preserves the final hit’s AP", async () => {
   const {weapon, source, loaded} = fixture({trigger: SUCCESSFUL_ATTACK, charge: 1, expendable: true});
   assert.equal(canUse(weapon, "formula", {event: "attack", notify: false}), false);

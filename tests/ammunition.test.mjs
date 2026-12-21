@@ -2,24 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {AMMUNITION_TYPE, ammoChoices, ammoState, ammoVariant, canUnloadMagazine, commitAttack, compatibleSupplies, damageOptions, loadedAmmoInfo,
   loadedAmmoRange, loadMagazineShots, magazineShot, magazineShotPlan, reloadAmmo, supplyProfile, unloadAmmo, unloadMagazineShots,
-  weaponRangeInput} from "../scripts/equipment.mjs";
+  weaponRangeInput, withInventory} from "../scripts/equipment.mjs";
 import {installAttacks, replaceAmmoRangeModifier} from "../scripts/attacks.mjs";
 import {applyShotToMagazine, formatMagazineNames, magazineNames} from "../scripts/magazine-profile.mjs";
 
 const equipmentPath = "flags.swade-better-combat.equipment.ammo";
+const preferredAmmoPath = "flags.swade-better-combat.equipment.preferredAmmoVariant";
 const shotPath = "flags.swade-better-combat.magazineShot";
 
-function inventory({shots = 8, currentShots = 0, ammo, reloadType} = {}) {
+function inventory({shots = 8, currentShots = 0, ammo, reloadType, autoReload} = {}) {
   globalThis.foundry = {utils: {getProperty: (object, key) => key.split(".").reduce((part, name) => part?.[name], object),
     deepClone: structuredClone, isPlainObject: value => value?.constructor === Object}, data: {operators: {ForcedDeletion: {create: () => undefined},
     ForcedReplacement: {create: value => value}}}};
   const actor = {isOwner: true, items: new Map(), writes: 0};
   actor.items.filter = predicate => [...actor.items.values()].filter(predicate);
   actor.items.find = predicate => [...actor.items.values()].find(predicate);
+  const equipment = {ammo, autoReload};
   const weapon = {id: "weapon", name: "Test weapon", type: "weapon", actor, isOwner: true,
     system: {isRanged: true, shots, currentShots, ap: 0, reloadType},
-    getFlag: () => ({ammo}), get _source() { return {system: this.system,
-      flags: {"swade-better-combat": {equipment: {ammo}}}}; }};
+    getFlag: () => equipment, get _source() { return {system: this.system,
+      flags: {"swade-better-combat": {equipment}}}; }};
   actor.items.set(weapon.id, weapon);
   actor.updateEmbeddedDocuments = async (_type, updates) => {
     actor.writes++;
@@ -28,7 +30,8 @@ function inventory({shots = 8, currentShots = 0, ammo, reloadType} = {}) {
       if ("system.quantity" in update) item.system.quantity = update["system.quantity"];
       if ("system.charges.charges" in update) item.system.charges.charges = structuredClone(update["system.charges.charges"]);
       if ("system.currentShots" in update) item.system.currentShots = update["system.currentShots"];
-      if (equipmentPath in update) ammo = structuredClone(update[equipmentPath]);
+      if (equipmentPath in update) equipment.ammo = structuredClone(update[equipmentPath]);
+      if (preferredAmmoPath in update) equipment.preferredAmmoVariant = update[preferredAmmoPath];
       if (shotPath in update) item._source.flags["swade-better-combat"].magazineShot = structuredClone(update[shotPath]);
     }
     return updates.map(update => actor.items.get(update._id));
@@ -457,6 +460,99 @@ test("an attack cannot publish after Foundry vetoes its resource update", async 
   actor.updateEmbeddedDocuments = async () => [];
   await assert.rejects(commitAttack(weapon, {rounds: 1, ammoCode: null}, {}), /prevented the attack from spending/);
   assert.equal(weapon.system.currentShots, 2);
+});
+
+test("an unpowered reroll does not wait behind an unrelated inventory operation", async () => {
+  const {weapon, actor} = inventory();
+  const blocked = Promise.withResolvers();
+  const pending = withInventory(actor, () => blocked.promise);
+  let finished = false;
+  const reroll = commitAttack(weapon, {rounds: 1}, {rerollMode: "free"}).then(() => { finished = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, true);
+    assert.equal(actor.writes, 0);
+  } finally {
+    blocked.resolve();
+    await Promise.all([pending, reroll]);
+  }
+});
+
+test("Auto-reload immediately loads the default arrow after each shot while Running", async () => {
+  const {weapon, actor, stock} = inventory({shots: 0, autoReload: true});
+  weapon.system.range = "12/24/48";
+  weapon.system.actions = {trait: "Shooting"};
+  actor.statuses = new Set(["running"]);
+  actor.rollAttribute = () => assert.fail("Auto-reload should not request an Agility roll");
+  const standard = stock("standard", 2, {name: "Arrow"});
+  const tipped = stock("tipped", 2, {name: "Tipped Arrow", range: "6/12/24"});
+  const hooks = new Map();
+  const reloadActions = [];
+  class TraitRoll {
+    terms = [{}];
+    modifiers = [];
+    toMessage(data) { return data; }
+  }
+  class Actor {
+    async rollSkill(_id, options, skill) {
+      const roll = new TraitRoll();
+      hooks.get("swadePreRollSkill")(this, skill, roll, [], options);
+      return roll.toMessage();
+    }
+  }
+  globalThis.Hooks = {on: (name, handler) => hooks.set(name, handler),
+    callAll: (name, _actor, detail) => { if (name === "swadeBetterCombatActionTaken") reloadActions.push(detail.action); }};
+  globalThis.game = {user: {targets: new Set()}, i18n: {localize: key => key},
+    swade: {itemChatCardHelper: {}}, modules: new Map()};
+  Object.assign(foundry.utils, {randomID: () => "shot", mergeObject: (base, update) => ({...base, ...update})});
+  globalThis.CONFIG = {Actor: {documentClass: Actor}, Item: {documentClass: class {}},
+    Dice: {TraitRoll, DamageRoll: class {}}, ChatMessage: {dataModels: {itemCard: class {}}},
+    SWADE: {CONST: {EQUIP_STATE: {TWO_HANDS: 6}}}};
+  installAttacks(() => assert.fail("Compatible arrows are available"));
+
+  const shoot = () => Actor.prototype.rollSkill.call(actor, "shooting", {item: weapon}, {system: {swid: "shooting"}});
+  weapon.getFlag().defaultAmmoVariant = ammoVariant(supplyProfile(tipped));
+  assert.equal(await reloadAmmo(weapon, standard.id, 1), true);
+  const before = actor.writes;
+  const first = (await shoot()).flags["swade-better-combat"].attack;
+  assert.equal(actor.writes - before, 1, "one batch spends the shot and loads the default arrow");
+  assert.equal(first.profiles[0].name, "Arrow");
+  assert.equal(weapon.system.currentShots, 1);
+  assert.equal(ammoState(weapon).profile.name, "Tipped Arrow");
+  assert.equal(tipped.system.quantity, 1);
+  assert.equal(weaponRangeInput(weapon), "6/12/24");
+  await commitAttack(weapon, first, {rerollMode: "free"});
+  assert.equal(tipped.system.quantity, 1);
+  const second = (await shoot()).flags["swade-better-combat"].attack;
+  assert.equal(second.profiles[0].name, "Tipped Arrow");
+  assert.equal(weapon.system.currentShots, 1);
+  assert.equal(ammoState(weapon).profile.name, "Tipped Arrow");
+  assert.equal(actor.items.has(tipped.id), false);
+  assert.equal(standard.system.quantity, 1);
+  assert.equal((await shoot()).flags["swade-better-combat"].attack.profiles[0].name, "Tipped Arrow");
+  assert.equal(ammoState(weapon).profile.name, "Arrow");
+  assert.equal(actor.items.has(standard.id), false);
+  assert.equal((await shoot()).flags["swade-better-combat"].attack.profiles[0].name, "Arrow");
+  assert.equal(weapon.system.currentShots, 0);
+  assert.deepEqual(reloadActions, ["Reload"]);
+});
+
+test("Auto-reload spends a shot once if reserve is vetoed and the combined write rolls back", async t => {
+  const {weapon, actor, stock} = inventory({shots: 1, autoReload: true});
+  const reserve = stock("arrows", 3, {name: "Arrow"});
+  assert.equal(await reloadAmmo(weapon, reserve.id), true);
+  const update = actor.updateEmbeddedDocuments;
+  actor.updateEmbeddedDocuments = (type, updates, options) =>
+    update(type, updates.filter(entry => entry._id !== reserve.id), options);
+  const previous = globalThis.ui;
+  const errors = [];
+  globalThis.ui = {notifications: {error: message => errors.push(message)}};
+  t.after(() => { globalThis.ui = previous; });
+  const attack = {rounds: 1, ammoVariant: ammoVariant(ammoState(weapon).profile)};
+  await commitAttack(weapon, attack, {});
+  assert.equal(weapon.system.currentShots, 0);
+  assert.equal(reserve.system.quantity, 2);
+  assert.deepEqual(errors, ["Foundry or another module prevented the inventory update."]);
 });
 
 test("ordinary attacks use Attack SFX, while bursts and rerolls keep their own sound behavior", async () => {

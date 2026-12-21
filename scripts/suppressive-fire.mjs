@@ -1,10 +1,10 @@
 import {MODULE_ID, attackSkill, combatActionTaken, report} from "./shared.mjs";
-import {ammoState, ammoVariant, combatProfile, commitAttack, equipmentData, firstTraitDieIsOne, powerState, shotgunDamage, usesBetterCombatAmmo, weaponRangeInput} from "./equipment.mjs";
+import {ammoVariant, combatProfile, commitAttack, equipmentData, firstTraitDieIsOne, hasAttackAmmo, loadAttackAmmo, powerState, shotgunDamage, usesBetterCombatAmmo, weaponRangeInput} from "./equipment.mjs";
 import {attachmentModifiers, mountParent, requiresTwoHands} from "./attachments.mjs";
 import {poweredRollChanges} from "./powered-actions.mjs";
 import {stationaryRecoil, withRecoil} from "./recoil.mjs";
 import {damageRangeBand} from "./range-damage.mjs";
-import {parseTargetRange, rangeValues} from "./targeting-range.mjs";
+import {attackPosition, parseTargetRange, rangeValues} from "./targeting-range.mjs";
 import {playWeaponSound} from "./weapon-sfx.mjs";
 
 const title = "Suppressive Fire";
@@ -44,7 +44,7 @@ export function suppressionCosts(item) {
 }
 
 function available(item, rounds) {
-  return usesBetterCombatAmmo(item) ? ammoState(item).rounds >= rounds
+  return usesBetterCombatAmmo(item) ? hasAttackAmmo(item, rounds)
     : Number(item.system.currentShots) >= rounds && item.canExpendResources(rounds);
 }
 
@@ -116,11 +116,14 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
     if (!available(item, cost)) return warn("The weapon’s ammunition changed before Suppressive Fire.");
     const power = powerState(item, action, "attack");
     if (!power.allowed) return warn("The weapon needs a usable charge.");
+    if (usesBetterCombatAmmo(item) && !await loadAttackAmmo(item, cost))
+      return warn("The weapon’s ammunition changed before Suppressive Fire.");
     const {x, y} = region.shapes[0];
-    const point = {x, y, elevation: source.elevation};
+    const origin = attackPosition(source);
+    const point = {x, y, elevation: origin.elevation};
     const regions = scene.regions.filter(area => area.includedInLevel(level.id) && area.testPoint(point));
     const ranges = parseTargetRange(weaponRangeInput(item, action), rangeValues(actor));
-    const band = damageRangeBand(scene.grid.measurePath([source.getCenterPoint(), point]).distance, ranges);
+    const band = damageRangeBand(scene.grid.measurePath([origin.getCenterPoint(), point]).distance, ranges);
     const profiles = combatProfile(item, usesBetterCombatAmmo(item), "attack", action, power);
     const ammo = profiles.find(profile => profile.kind === "ammo");
     const attack = {id: foundry.utils.randomID(), itemUuid: item.uuid, sourceTokenUuid: source.uuid,

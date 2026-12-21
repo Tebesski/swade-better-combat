@@ -34,9 +34,9 @@
   {{#if actions.length}}
     <ul class="better-combat-charge-actions" aria-label="Powered actions">
       {{#each actions}}
-        <li>
+        <li data-power-description="{{id}}" data-tooltip-text="{{hint}}">
           <button type="button" data-action="togglePower" data-rule="{{id}}" data-state="{{state}}"
-            aria-pressed="{{#if armed}}true{{else}}false{{/if}}" data-tooltip-text="{{hint}}" {{#if blocked}}disabled{{/if}}>
+            aria-pressed="{{#if armed}}true{{else}}false{{/if}}" {{#if blocked}}disabled{{/if}}>
             <span class="better-combat-charge-indicator" aria-hidden="true"></span><span class="better-combat-charge-action-name">{{name}}</span>
             <span class="better-combat-charge-cost">[{{chargeLabel}}]</span>
           </button>
