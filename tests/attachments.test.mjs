@@ -203,7 +203,7 @@ test("the toggle remains available while the attachment's contributions are off 
     browsed.push([path, options.wildcard]);
     return {files: ["assets/sfx/test-attachment-off1.ogg"]};
   }}}};
-  globalThis.foundry = {audio: {AudioHelper: {async play({src}) { played.push(src); }}}};
+  globalThis.foundry = {audio: {AudioHelper: {async play({src}, broadcast) { played.push([src, broadcast]); }}}};
   const key = "bc-toggle-scope";
   assert.equal(attachmentModifiers(weapon).actions[key], undefined);
   attachment.flags.attachment.toggleable = true;
@@ -223,7 +223,7 @@ test("the toggle remains available while the attachment's contributions are off 
   assert.equal(on.actions["bc-scope-0"].name, "Sighted shot");
   assert.deepEqual(attachmentFlags(weapon), ["lit"]);
   assert.deepEqual(browsed, [["assets/sfx/test-attachment-off*.ogg", true]]);
-  assert.deepEqual(played, ["assets/sfx/test-attachment-off1.ogg", "assets/sfx/test-attachment-on.ogg"]);
+  assert.deepEqual(played, [["assets/sfx/test-attachment-off1.ogg", true], ["assets/sfx/test-attachment-on.ogg", true]]);
 });
 
 test("weapon attachment dice preserve Strength, acing and the rest of the formula", () => {

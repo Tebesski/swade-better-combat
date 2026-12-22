@@ -166,7 +166,9 @@ test("toggleable gear spends timed charge only while switched on and preserves t
   const {actor, weapon: gear, source, loaded, calls} = fixture({durationHours: 1});
   const flags = gear.flags[moduleId];
   gear.type = "gear";
-  flags.gearToggle = {enabled: true};
+  flags.gearToggle = {enabled: true, sounds: {on: "gear-on.ogg", off: "gear-off.ogg"}};
+  const played = [];
+  foundry.audio = {AudioHelper: {async play({src}, broadcast) { played.push([src, broadcast]); }}};
   gear.effects = actor.effects = [];
   game.user = {targets: new Set()};
   const update = gear.update.bind(gear);
@@ -191,6 +193,7 @@ test("toggleable gear spends timed charge only while switched on and preserves t
   assert.equal(powerState(gear).expired, true);
   assert.equal(await toggleGear(gear), false);
   await assert.rejects(toggleGear(gear), /usable charge/);
+  assert.deepEqual(played, [["gear-on.ogg", true], ["gear-off.ogg", true], ["gear-on.ogg", true], ["gear-off.ogg", true]]);
 });
 
 test("a rejected gear toggle restores the original state and its owned effects", async () => {

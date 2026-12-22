@@ -6,7 +6,7 @@ import {attackKind} from "../scripts/shared.mjs";
 import {damageRangeBand, shotgunDefaults, supplyDamageOverride} from "../scripts/range-damage.mjs";
 import {adjustRecoil, noteRecoilMovement, stationaryRecoil, withRecoil} from "../scripts/recoil.mjs";
 import {addRunningReloadPenalty, approveRunningReload, requiresRunningReload} from "../scripts/running-reload.mjs";
-import {playAttackSound, playCombatSound, playWeaponSound, prepareAttackSound, weaponSound} from "../scripts/weapon-sfx.mjs";
+import {playAttackSound, playCombatSound, playPoweredSounds, playWeaponSound, prepareAttackSound, weaponSound} from "../scripts/weapon-sfx.mjs";
 
 import {parseTargetRange, rangeValues} from "../scripts/targeting-range.mjs";
 
@@ -73,6 +73,21 @@ test("weapon sounds distinguish single shots, default RoF, custom bursts, and su
   await playAttackSound(item, "alternate", 2);
   await playWeaponSound(item, "suppressiveFire", "rof.formula");
   assert.deepEqual(played, ["rof-2.ogg", "rof-3.ogg", "single.ogg", "single.ogg", "suppression.ogg"]);
+});
+
+test("reload, dry-fire, and powered actions broadcast once through Sound Engine", async t => {
+  const previous = globalThis.game;
+  t.after(() => { globalThis.game = previous; });
+  const played = [];
+  const engine = {api: {async play(path, {broadcast}) { played.push([path, broadcast]); }}};
+  globalThis.game = {modules: new Map([["swade-sound-engine", engine]]),
+    settings: {settings: new Map([["swade-better-combat.weaponSoundRules", {}]])}};
+  const item = {type: "weapon", system: {}, getFlag: () => ({reload: "reload.ogg", dry: "dry.ogg"})};
+
+  await playWeaponSound(item, "reload");
+  await playWeaponSound(item, "dry");
+  playPoweredSounds([{soundUse: "powered.ogg"}, {soundUse: "powered.ogg"}], "soundUse");
+  assert.deepEqual(played, [["reload.ogg", true], ["dry.ogg", true], ["powered.ogg", true]]);
 });
 
 test("an attack warms and plays the same wildcard sample, accounting for a late sound override", async () => {

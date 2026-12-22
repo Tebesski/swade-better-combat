@@ -7,6 +7,7 @@ const audioExtensions = [".ogg", ".mp3", ".wav", ".flac", ".webm", ".m4a", ".aac
 const files = new Map();
 const flag = "weaponSounds";
 const cacheLimit = 64;
+const soundEngine = () => globalThis.game?.modules?.get("swade-sound-engine")?.api;
 
 export function weaponSound(item, event, rolledRate) {
   if (item?.type !== "weapon") return "";
@@ -64,7 +65,10 @@ async function soundFile(src) {
   return choices[Math.floor(Math.random() * choices.length)];
 }
 
-export async function playCombatSound(src, {broadcast = false} = {}) {
+export async function playCombatSound(src, {broadcast = true, prepared} = {}) {
+  const cues = soundEngine();
+  if (cues?.play) return !!(await cues.play(src, {broadcast, prepared}));
+  if (prepared) src = await prepared || src;
   if (src?.includes("*")) src = await soundFile(src);
   if (!src) return false;
   await foundry.audio.AudioHelper.play({src, channel: "interface"}, broadcast);
@@ -90,6 +94,12 @@ function attackSoundPath(item, action, rate, kind) {
 export function prepareAttackSound(item, action, rate, kind) {
   const pattern = attackSoundPath(item, action, rate, kind);
   if (!pattern) return;
+  const cues = soundEngine();
+  if (cues?.prepare) {
+    const sounds = item.getFlag?.(MODULE_ID, flag);
+    if (sounds) cues.preload?.([sounds.reload, sounds.dry]);
+    return {pattern, file: cues.prepare(pattern).catch(() => undefined)};
+  }
   const file = soundFile(pattern);
   const prepared = {pattern, file};
   void file.then(src => {
@@ -103,8 +113,8 @@ export function prepareAttackSound(item, action, rate, kind) {
 export async function playAttackSound(item, action, rate, kind, prepared) {
   try {
     const path = attackSoundPath(item, action, rate, kind);
-    const src = prepared && prepared.pattern === path ? await prepared.file.catch(() => path) : path;
-    await playCombatSound(src, {broadcast: true});
+    const file = prepared?.pattern === path ? prepared.file.catch(() => undefined) : undefined;
+    await playCombatSound(path, {broadcast: true, prepared: file});
   } catch (error) {
     console.warn(`${MODULE_ID} | Weapon sound`, error);
   }
@@ -156,8 +166,13 @@ export function editWeaponSounds(item) {
 }
 
 export function registerWeaponSounds() {
+  const warmRules = rules => soundEngine()?.preload?.(rules.flatMap(rule => Object.keys(events).map(key => rule[key])));
   game.settings.register(MODULE_ID, "weaponSoundRules", {scope: "world", config: false, type: Array, default: [],
-    onChange: () => files.clear()});
+    onChange: rules => {
+      files.clear();
+      if (game.ready) warmRules(rules);
+    }});
+  Hooks.once("ready", () => warmRules(game.settings.get(MODULE_ID, "weaponSoundRules")));
   class WeaponSoundRules extends foundry.applications.api.ApplicationV2 {
     render() {
       return foundry.applications.api.DialogV2.wait({
