@@ -9,6 +9,8 @@ import {flashlightAttachment} from "../scripts/flashlight.mjs";
 import {equipmentMacros} from "../scripts/equipment-macros.mjs";
 import {aimAction, aimMacro} from "../scripts/aim-library.mjs";
 import {suppressionAction, suppressionMacro} from "../scripts/suppression-library.mjs";
+import {sleepingShotMacroId, sleepingShotMacroUuid} from "../scripts/sleeping-shot.mjs";
+import {flamingBladeEffect} from "../scripts/flaming-blade.mjs";
 
 const require = createRequire(import.meta.url);
 const {ClassicLevel} = require(process.argv[2] ?? "classic-level");
@@ -22,6 +24,7 @@ const bow = "icons/weapons/bows/longbow-recurve.webp";
 const crossbow = "icons/weapons/crossbows/crossbow-heavy.webp";
 const arrow = "icons/weapons/ammunition/arrows-war-white.webp";
 const manaBlade = "icons/weapons/swords/greatsword-blue.webp";
+const flambergeIcon = "icons/weapons/swords/greatsword-flamberge.webp";
 const manaCell = "icons/commodities/tech/battery-arcane-crystal-cube.webp";
 const timedCell = "icons/commodities/tech/battery-fuel-cell-teal.webp";
 const battery = "icons/commodities/tech/battery-cell-square.webp";
@@ -56,6 +59,19 @@ const ammoFor = (code, name) => ({[moduleId]: {equipment: {ammunition: [{code, n
 const ammunition = (name, icon, code, quantity) => item(name, `${moduleId}.ammunition`, icon,
   {ammoCode: code, quantity, subtype: "loose", destroyWhenEmpty: true},
   {[moduleId]: {supply: {kind: "ammo", code}}});
+const flamberge = weapon("Flamberge", flambergeIcon, "@str+d10x", {
+  minStr: "d8", weight: 6, notes: "Two-Handed",
+  description: "<p>Use the Flamberge to ignite its blade for five rounds. While ignited, it deals +4 damage and its damage rolls have the fire flag. It has one use and recovers one use per in-game hour. Track the recharge manually.</p>"
+}, {[moduleId]: {requiresTwoHands: true, gearToggle: {enabled: true, usable: true,
+  uses: {value: 1, max: 1, rechargeAmount: 1, rechargeEvery: 1, rechargeUnit: "hours"},
+  behaviors: [{id: "bcFlameBehavior1", type: "effect", uuid: ".ActiveEffect." + flamingBladeEffect._id, recipient: "item"}]}}});
+flamberge.effects.push(flamingBladeEffect);
+const sleepingShot = ammunition("Sleeping Shot", optics, cartridgeCode, 1);
+sleepingShot.system.description = "<p>If damage from this round makes the target Shaken, the target must make a Vigour roll at TN 4. On failure, the target is Incapacitated for one in-game hour. Fits weapons that use Practice Cartridges.</p>";
+sleepingShot.flags[moduleId].supply.behaviors = {macro: {enabled: true, uuid: sleepingShotMacroUuid, when: "shaken"}};
+const sleepingShotMacro = {_id: sleepingShotMacroId, name: "Sleeping Shot Resistance", img: "icons/svg/sleep.svg", type: "script", scope: "global",
+  command: 'return game.modules.get("swade-better-combat")?.api?.runSleepingShotMacro({targetToken: scope.targetToken, message: scope.message});',
+  ownership: {default: 1}, flags: {}, folder: null, sort: 0};
 function charge(name, icon, code, capacity, description, supply = {}, {legacyType, destroyWhenEmpty = true} = {}) {
   const doc = item(name, `${moduleId}.ammunition`, icon,
     {ammoCode: code, subtype: "charge", destroyWhenEmpty, description: `<p>${description}</p>`,
@@ -131,12 +147,13 @@ const weapons = [
       packs: [{code: pulseCode, name: "Pulse Cell"}]}}}),
   ammunition("Field Arrow", arrow, arrowCode, 12),
   ammunition("Heavy Crossbow Bolt", arrow, boltCode, 12),
-  ammunition("Practice Cartridge", optics, cartridgeCode, 30)
+  ammunition("Practice Cartridge", optics, cartridgeCode, 30),
+  sleepingShot, flamberge
 ];
 
 const macros = [...equipmentMacros, {_id: STUN_CHARGE_ID, name: "Stun Charge", img: "icons/svg/daze.svg", type: "script", scope: "global",
   command: 'return game.modules.get("swade-better-combat")?.api?.runStunChargeMacro({item: scope.item});',
-  ownership: {default: 1}, flags: {}, folder: null, sort: 0}];
+  ownership: {default: 1}, flags: {}, folder: null, sort: 0}, sleepingShotMacro];
 
 const selectedPacks = process.argv.slice(3);
 const edges = [
@@ -154,7 +171,9 @@ for (const [name, entries] of Object.entries({attachments, weapons, macros, edge
   const db = new ClassicLevel(path, {valueEncoding: "json"});
   try {
     await db.open();
-    const records = entries.flatMap(entry => {
+    const selectedEntries = process.env.BC_USABLE_EXAMPLES_ONLY === "1"
+      ? entries.filter(entry => [sleepingShot, flamberge, sleepingShotMacro].includes(entry)) : entries;
+    const records = selectedEntries.flatMap(entry => {
       const effects = entry.effects ?? [];
       const itemRecord = effects.length ? {...entry, effects: effects.map(effect => effect._id)} : entry;
       return [{type: "put", key: `${prefix}${entry._id}`, value: itemRecord}, ...effects.map(effect => ({
@@ -163,7 +182,7 @@ for (const [name, entries] of Object.entries({attachments, weapons, macros, edge
     });
     await db.batch(records);
     await db.compactRange(prefix, `${prefix}z`);
-    console.log(`${name}: ${entries.length} items`);
+    console.log(`${name}: ${selectedEntries.length} items`);
   } finally {
     await db.close();
   }

@@ -25,6 +25,7 @@ export function shotOverrides(data, profile) {
   for (const key of ["flags", "applications"]) {
     if (profile[key]?.length) overrides[key] = profile[key];
   }
+  if (profile.ammoBehaviors) overrides.ammoBehaviors = profile.ammoBehaviors;
   if (profile.damageOverride) overrides.damageOverride = profile.damageOverride;
   return overrides;
 }
@@ -33,6 +34,7 @@ export function applyShotToMagazine(profile, shot) {
   if (!shot) return profile;
   const {overrides} = shot;
   const combined = {...profile, ...overrides, shotName: shot.name, shotVariant: shot.variant};
+  if (overrides.ammoBehaviors) combined.ammoBehaviors = {...profile.ammoBehaviors, ...overrides.ammoBehaviors};
   if (overrides.damageOverride && typeof overrides.damageOverride === "object") {
     const inherited = typeof profile.damageOverride === "string"
       ? Object.fromEntries(damageBands.map(band => [band, profile.damageOverride])) : profile.damageOverride;

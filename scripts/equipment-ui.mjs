@@ -1,11 +1,11 @@
-import {MODULE_ID, report} from "./shared.mjs";
+import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
 import {canManageAmmo, openAmmunitionManager} from "./ammunition-manager.mjs";
 import {bindAttachmentPreload, hasAttachmentSlots, isNaturalAttachmentWeapon, openAttachments} from "./attachment-manager.mjs";
 import {attachmentModifiers, mountParent} from "./attachments.mjs";
 import {openChargeManager} from "./charge-manager.mjs";
 import {editWeaponSounds} from "./weapon-sfx.mjs";
 import {openAmmunitionSettings, openPowerSettings} from "./ammunition-settings.mjs";
-import {renderGearToggle} from "./gear-toggle-ui.mjs";
+import {rememberGearToggleRows, renderGearToggle} from "./gear-toggle-ui.mjs";
 import {ammoCapacity, ammoState, canManageCharge, equipmentData, loadedAmmoRange, powerState, shotgunDamage,
   usesBetterCombatAmmo} from "./equipment.mjs";
 import {shotgunDefaults, validDamageFormula} from "./range-damage.mjs";
@@ -45,6 +45,31 @@ export async function manageEquipment(kind, {item, actor, token} = {}) {
 }
 
 const pending = new WeakSet();
+const sheetScroll = new WeakMap();
+const scrollAreas = ".window-content, .sheet-sidebar, .sheet-body, .sheet-body > [data-tab], .scrollable, .editor-content";
+
+function preserveSheetScroll(app, root) {
+  let state = sheetScroll.get(app);
+  if (!state) {
+    sheetScroll.set(app, state = {});
+    wrapMethod(app, "_preRender", function (original, ...args) {
+      if (this.element) rememberGearToggleRows(this, this.element);
+      state.positions = [...this.element?.querySelectorAll(scrollAreas) ?? []].flatMap((area, index) =>
+        area.scrollTop || area.scrollLeft ? [{index, scrollTop: area.scrollTop, scrollLeft: area.scrollLeft}] : []);
+      return original(...args);
+    });
+  }
+  const positions = state.positions;
+  state.positions = undefined;
+  return () => {
+    if (!positions?.length || !root.isConnected) return;
+    const areas = root.querySelectorAll(scrollAreas);
+    for (const {index, scrollTop, scrollLeft} of positions) {
+      if (areas[index]) Object.assign(areas[index], {scrollTop, scrollLeft});
+    }
+  };
+}
+
 function activate(item, control, work) {
   if (pending.has(item)) return;
   pending.add(item);
@@ -103,8 +128,10 @@ export function renderEquipment(app, root) {
   const item = app.document;
   if (item?.documentName !== "Item" || !root?.querySelector) return;
   const properties = root.querySelector('.sheet-body > section[data-tab="properties"]');
-  if (!properties || properties.querySelector(".better-combat-equipment")) return;
+  if (!properties) return;
   if (!["weapon", "armor", "shield", "gear"].includes(item.type)) return;
+  const restoreScroll = preserveSheetScroll(app, root);
+  if (properties.querySelector(".better-combat-equipment")) return restoreScroll();
   const panel = document.createElement("fieldset");
   panel.className = "better-combat-equipment";
   const legend = document.createElement("legend");
@@ -126,11 +153,14 @@ export function renderEquipment(app, root) {
     status.textContent = value;
     panel.append(status);
   }
-  if (item.type === "gear") {
+  if (item.type === "gear" || item.type === "weapon") {
     const region = document.createElement("div");
     panel.append(region);
-    void renderGearToggle(app, root, region).catch(report);
-  } else {
+    void renderGearToggle(app, root, region).catch(report).finally(() => {
+      if (root.contains(region)) restoreScroll();
+    });
+  }
+  if (item.type !== "gear") {
     const data = equipmentData(item);
     const trackAmmo = usesBetterCombatAmmo(item);
     function toggle(key, text) {
@@ -231,6 +261,7 @@ export function renderEquipment(app, root) {
     renderOverrides(item, root, trackAmmo);
   }
   properties.prepend(panel);
+  if (!["gear", "weapon"].includes(item.type)) restoreScroll();
 }
 
 function renderOverrides(item, root, trackAmmo) {

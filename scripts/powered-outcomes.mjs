@@ -1,6 +1,8 @@
 import {MODULE_ID, report} from "./shared.mjs";
 import {poweredOutcomeMatches, rollBehaviors} from "./powered-actions.mjs";
 import {STUN_CHARGE_MACRO} from "./stun-charge-rules.mjs";
+import {ammoBehaviorRules} from "./ammunition-behaviors.mjs";
+import {sleepingShotMacroUuid} from "./sleeping-shot.mjs";
 
 const macroQuery = MODULE_ID + ".poweredMacro";
 const powersId = "swade-better-templates";
@@ -41,20 +43,21 @@ function powerData(message, damage = false) {
     : message.getFlag?.(MODULE_ID, key);
 }
 
-async function invokeMacro(uuid, {item, source, target, message, result, id, toggleActive}, author) {
+async function invokeMacro(uuid, {item, source, target, message, result, id, toggleActive, ammunition}, author) {
   if (uuid === STUN_CHARGE_MACRO) {
     if (game.user.isGM && target) return game.modules.get(MODULE_ID)?.api?.runStunChargeMacro?.({token: target, id});
     return;
   }
+  if (uuid === sleepingShotMacroUuid && game.user.isGM) author = game.user;
   if (!author?.isSelf) {
     if (game.user.isGM && author?.active) return author.query(macroQuery, {itemUuid: item.uuid, targetUuid: target?.uuid,
-      sourceUuid: source?.uuid, macroUuid: uuid, messageId: message?.id, result});
+      sourceUuid: source?.uuid, macroUuid: uuid, messageId: message?.id, result, ammunition: !!ammunition});
     return;
   }
   const macro = await foundry.utils.fromUuid(uuid);
   if (macro?.documentName !== "Macro" || !macro.canExecute) return;
   return macro.execute({actor: item.actor, item, token: source?.object ?? null, sourceToken: source,
-    targetActor: target?.actor, targetToken: target, message, result,
+    targetActor: target?.actor, targetToken: target, message, result, ...(ammunition && {ammunition}),
     ...(toggleActive === undefined ? {} : {toggleActive})});
 }
 
@@ -143,34 +146,64 @@ export async function runPoweredBehaviors(rules, event) {
 export async function poweredAfterDamage(message, token, result) {
   if (!game.user.isGM || !(result.shaken || result.wounds > 0)) return;
   const data = powerData(message, true);
-  if (!data?.powerRules?.length) return;
+  const ammunition = data?.profiles?.find(profile => profile.kind === "ammo" && profile.ammoBehaviors);
+  const ammoRules = ammoBehaviorRules(ammunition, result);
+  if (!data?.powerRules?.length && !ammoRules.length) return;
   const item = resolve(data.itemUuid);
   const source = resolve(data.sourceTokenUuid) ?? game.scenes?.get(message.speaker?.scene)?.tokens.get(message.speaker?.token);
-  await runPoweredBehaviors(data.powerRules, {item, target: token.document ?? token, source, message, result,
-    id: result.id ?? message.inlineDamageResultId ?? message.id});
+  const event = {item, target: token.document ?? token, source, message, result,
+    id: result.id ?? message.inlineDamageResultId ?? message.id};
+  await runPoweredBehaviors(data.powerRules, event);
+  await runPoweredBehaviors(ammoRules, {...event, ammunition});
+}
+
+export async function ammunitionOnUse(data, message, item = resolve(data.itemUuid)) {
+  if (!data.ammoUsed) return;
+  const ammunition = data.profiles?.find(profile => profile.kind === "ammo" && profile.ammoBehaviors);
+  const [rule] = ammoBehaviorRules(ammunition);
+  if (!rule) return;
+  const targets = (data.targets ?? []).map(target => resolve(target.uuid)).filter(Boolean);
+  const event = {item, message, ammunition, source: resolve(data.sourceTokenUuid), id: data.id ?? message.id};
+  for (const behavior of rule.behaviors) {
+    const recipients = behavior.type === "macro" ? [targets[0]] : targets;
+    for (const target of recipients) await runPoweredBehaviors([{...rule, behaviors: [behavior]}], {...event, target});
+  }
 }
 
 export function installPoweredOutcomes() {
   CONFIG.queries[macroQuery] = async (data, {user}) => {
     if (!user.isGM) return;
     const item = await foundry.utils.fromUuid(data.itemUuid);
-    if (!item?.actor?.isOwner || !item.getFlag(MODULE_ID, "equipment")?.poweredActions?.some(rule =>
+    if (!item?.actor?.isOwner) return;
+    const message = game.messages.get(data.messageId);
+    let ammunition;
+    if (data.ammunition) {
+      if (message?.author?.id !== game.user.id) return;
+      // Inline damage resolves from a temporary damage message backed by the original attack card.
+      const snapshot = (data.result && powerData(message, true)) || powerData(message);
+      if (snapshot?.itemUuid !== item.uuid) return;
+      ammunition = snapshot.profiles?.find(profile => profile.kind === "ammo" && profile.ammoBehaviors?.macro?.uuid === data.macroUuid);
+      if (!ammoBehaviorRules(ammunition, data.result).some(rule => rule.behaviors.some(behavior => behavior.type === "macro"))) return;
+    } else if (!item.getFlag(MODULE_ID, "equipment")?.poweredActions?.some(rule =>
       rule.behaviors?.some(behavior => behavior.type === "macro" && behavior.uuid === data.macroUuid))) return;
     return invokeMacro(data.macroUuid, {item, source: resolve(data.sourceUuid), target: resolve(data.targetUuid),
-      message: game.messages.get(data.messageId), result: data.result}, game.user);
+      message, result: data.result, ammunition}, game.user);
   };
   Hooks.on("createChatMessage", message => {
     const gm = game.users.activeGM;
     const owner = gm && (!message.whisper.length || message.whisper.includes(gm.id)) ? gm : message.author;
     if (owner?.id !== game.user.id || !message.isContentVisible) return;
     const data = powerData(message);
-    if (!data?.powerRules?.length) return;
+    if (!data?.powerRules?.length && !(data?.ammoUsed && data.profiles?.some(profile => profile.ammoBehaviors))) return;
     const item = resolve(data.itemUuid);
-    const rules = data.powerRules.filter(rule => rule.trigger !== "successful-attack" || data.powerPaidOnHit);
-    const targets = (data.targets ?? []).map(target => resolve(target.uuid)).filter(Boolean);
     void (async () => {
-      for (const target of targets.length ? targets : [null])
-        await runPoweredBehaviors(rules, {item, source: resolve(data.sourceTokenUuid), target, message, id: data.id ?? message.id});
+      if (data.powerRules?.length) {
+        const rules = data.powerRules.filter(rule => rule.trigger !== "successful-attack" || data.powerPaidOnHit);
+        const targets = (data.targets ?? []).map(target => resolve(target.uuid)).filter(Boolean);
+        for (const target of targets.length ? targets : [null])
+          await runPoweredBehaviors(rules, {item, source: resolve(data.sourceTokenUuid), target, message, id: data.id ?? message.id});
+      }
+      await ammunitionOnUse(data, message, item);
     })().catch(report);
   });
   Hooks.on("renderChatMessageHTML", (message, html) => {

@@ -1,23 +1,47 @@
 <div class="better-combat-gear-toggle standard-form">
   <label class="better-combat-toggle"><input type="checkbox" data-field="enabled" {{checked enabled}} {{#if hasPack}}disabled data-tooltip="Unload the charge first"{{else}}{{#unless editable}}disabled{{/unless}}{{/if}}> Toggleable</label>
   {{#if enabled}}
+    <div class="better-combat-usable-row">
+      <label class="better-combat-toggle"><input type="checkbox" data-field="usable" {{checked usable}} {{#unless editable}}disabled{{/unless}}> Usable</label>
+      {{#if usable}}
+        <input type="number" data-field="uses.value" value="{{uses.value}}" min="0" step="1" placeholder="∞" aria-label="Uses remaining" data-tooltip-text="Uses remaining" {{#unless editable}}disabled{{/unless}}>
+        <span aria-hidden="true">/</span>
+        <input type="number" data-field="uses.max" value="{{uses.max}}" min="0" step="1" placeholder="∞" aria-label="Maximum uses" data-tooltip-text="Maximum uses" {{#unless editable}}disabled{{/unless}}>
+      {{/if}}
+    </div>
+    {{#if usable}}
+      <div class="better-combat-usable-row" data-tooltip-text="Recharge is tracked manually.">
+        <span>Recharges</span>
+        <input type="number" data-field="uses.rechargeAmount" value="{{uses.rechargeAmount}}" min="1" step="1" aria-label="Recharge uses" required {{#unless editable}}disabled{{/unless}}>
+        <span>Uses every</span>
+        <input type="number" data-field="uses.rechargeEvery" value="{{uses.rechargeEvery}}" min="1" step="1" aria-label="Recharge interval" required {{#unless editable}}disabled{{/unless}}>
+        <select data-field="uses.rechargeUnit" aria-label="Recharge unit" {{#unless editable}}disabled{{/unless}}>{{selectOptions rechargeUnits selected=uses.rechargeUnit}}</select>
+      </div>
+    {{else}}
     <div class="better-combat-laser-settings">
       <label class="better-combat-toggle"><input type="checkbox" data-field="laserEnabled" {{checked laser.enabled}} {{#unless editable}}disabled{{/unless}}> Laser sight</label>
       <input type="color" data-field="laserColor" value="{{laserColor}}" aria-label="Laser sight colour" {{#unless editable}}disabled{{/unless}}>
     </div>
-    <label class="better-combat-toggle"><input type="checkbox" data-field="powered" {{checked powered}} {{#if hasPack}}disabled data-tooltip="Unload the charge first"{{else}}{{#unless editable}}disabled{{/unless}}{{/if}}> Requires a charge</label>
-    {{#if powered}}
+    {{/if}}
+    {{#if gear}}
+      <label class="better-combat-toggle"><input type="checkbox" data-field="powered" {{checked powered}} {{#if hasPack}}disabled data-tooltip="Unload the charge first"{{else}}{{#unless editable}}disabled{{/unless}}{{/if}}> Requires a charge</label>
+    {{else}}
+      <label class="better-combat-toggle"><input type="checkbox" data-field="requiresCharge" {{checked requiresCharge}} {{#unless editable}}disabled{{/unless}}> Requires a charge to toggle on</label>
+    {{/if}}
+    {{#if chargeStatus}}
       <p class="hint">{{chargeStatus}}</p>
       <div class="better-combat-power-columns">
         {{#if editable}}<button type="button" data-gear-action="chargeSettings">Compatible charges</button>{{/if}}
         {{#if canManage}}<button type="button" data-gear-action="manageCharge">Manage charges</button>{{/if}}
       </div>
     {{/if}}
-    {{#if usable}}<button type="button" data-gear-action="toggle" aria-pressed="{{active}}" {{#if blocked}}disabled data-tooltip="Load a usable charge first"{{/if}}><i class="fa-solid fa-power-off" aria-hidden="true"></i> {{#if active}}Switch off{{else}}Switch on{{/if}}</button>{{/if}}
+    {{#if canUse}}<button type="button" data-gear-action="toggle" {{#unless usable}}aria-pressed="{{active}}"{{/unless}} {{#if blocked}}disabled data-tooltip-text="{{blocked}}"{{/if}}>
+      {{#if usable}}Use{{else}}<i class="fa-solid fa-power-off" aria-hidden="true"></i> {{#if active}}Switch off{{else}}Switch on{{/if}}{{/if}}
+    </button>{{/if}}
     <fieldset {{#unless editable}}disabled{{/unless}}>
       <div class="better-combat-power-columns">
-        <label class="form-group stacked"><span>Toggle on SFX</span><file-picker type="audio" data-field="on" value="{{sounds.on}}" placeholder="assets/sfx/on*.ogg"></file-picker></label>
-        <label class="form-group stacked"><span>Toggle off SFX</span><file-picker type="audio" data-field="off" value="{{sounds.off}}" placeholder="assets/sfx/off*.ogg"></file-picker></label>
+        <label class="form-group stacked"><span>{{#if usable}}Use SFX{{else}}Toggle on SFX{{/if}}</span><file-picker type="audio" data-field="on" value="{{sounds.on}}" placeholder="assets/sfx/on*.ogg"></file-picker></label>
+        {{#unless usable}}<label class="form-group stacked"><span>Toggle off SFX</span><file-picker type="audio" data-field="off" value="{{sounds.off}}" placeholder="assets/sfx/off*.ogg"></file-picker></label>{{/unless}}
       </div>
       {{#each behaviors}}
         <details class="better-combat-powered-behavior" data-gear-behavior="{{id}}" {{#if open}}open{{/if}}>
@@ -28,7 +52,7 @@
               <button type="button" class="icon" data-gear-action="remove" aria-label="Remove behaviour" data-tooltip="Remove behaviour"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
             </div>
             {{#if recipients}}<label class="form-group stacked"><span>{{#if effect}}Apply to{{else}}Request from{{/if}}</span><select data-field="recipient">{{selectOptions recipients selected=recipientDefault}}</select></label>{{/if}}
-            {{#unless effect}}<label class="form-group stacked"><span>Run when</span><select data-field="when">{{selectOptions ../times selected=whenDefault}}</select></label>{{/unless}}
+            {{#unless ../usable}}{{#unless effect}}<label class="form-group stacked"><span>Run when</span><select data-field="when">{{selectOptions ../times selected=whenDefault}}</select></label>{{/unless}}{{/unless}}
             {{#if reference}}
               <div class="better-combat-power-reference" data-gear-reference>
                 {{#if link}}

@@ -14,6 +14,9 @@
       </div>
     </div>
     <textarea name="system.description" rows="3" aria-label="Description" placeholder="Description">{{system.description}}</textarea>
+    <label class="form-group stacked"><span>Flags</span>
+      <input type="text" name="flags.swade-better-combat.supply.ammoFlags" value="{{ammoFlags}}">
+    </label>
     <div class="better-combat-ammo-sheet-grid">
       <label class="form-group"><span>Format</span>
         <select name="system.subtype">
@@ -42,13 +45,29 @@
       <label class="form-group" data-shot-only {{#unless loose}}hidden{{/unless}}><span>Heavy Weapon</span>
         <select name="shotHeavy"><option value="">Inherit</option><option value="on" {{#if shotHeavyOn}}selected{{/if}}>Yes</option><option value="off" {{#if shotHeavyOff}}selected{{/if}}>No</option></select>
       </label>
-      <div class="better-combat-magazine-fields" data-power-only {{#unless power}}hidden{{/unless}}>
+    </div>
+    <div class="better-combat-ammo-behaviors" data-ammo-only {{#if power}}hidden{{/if}}>
+      {{#each behaviors}}
+        <div data-ammo-behavior="{{type}}">
+          <label class="better-combat-toggle"><input type="checkbox" name="flags.swade-better-combat.supply.behaviors.{{type}}.enabled" {{checked enabled}}> {{label}}</label>
+          <div class="better-combat-power-fields" data-ammo-behavior-fields {{#unless enabled}}hidden{{/unless}}>
+            <div class="better-combat-power-reference">
+              <input type="text" name="flags.swade-better-combat.supply.behaviors.{{type}}.uuid" data-ammo-reference
+                value="{{uuid}}" aria-label="{{label}} UUID" placeholder="Drop a document or paste its UUID">
+              <button type="button" class="better-combat-ammo-behavior-link" data-ammo-link hidden><img alt=""><span></span></button>
+              <button type="button" class="icon" data-ammo-remove aria-label="Remove linked document" data-tooltip="Remove linked document" hidden><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </div>
+            <label class="form-group"><span>Trigger</span><select name="flags.swade-better-combat.supply.behaviors.{{type}}.when">{{selectOptions ../behaviorTriggers selected=when}}</select></label>
+          </div>
+        </div>
+      {{/each}}
+    </div>
+    <div class="better-combat-ammo-sheet-grid" data-power-only {{#unless power}}hidden{{/unless}}>
         <label class="form-group"><span>Armor bonus</span><input name="flags.swade-better-combat.supply.armor" type="number" value="{{supply.armor}}"></label>
         <label class="form-group"><span>Toughness bonus</span><input name="flags.swade-better-combat.supply.toughness" type="number" value="{{supply.toughness}}"></label>
         <label class="form-group"><span>Raise die</span><select name="flags.swade-better-combat.supply.raiseDie">
           {{#each raiseDice}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
         </select></label>
-      </div>
     </div>
     <div data-ammo-range {{#if power}}hidden{{/if}}>
       <label class="form-group"><span>Shooting range override</span><input type="text" name="flags.swade-better-combat.supply.range" value="{{supply.range}}" placeholder="12/24/48"></label>

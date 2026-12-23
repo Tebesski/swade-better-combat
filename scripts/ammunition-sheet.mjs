@@ -1,8 +1,10 @@
 import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
-import {AMMUNITION_TYPE, ammoRangeBands, chargeExpired, isAmmunitionSupply, magazineShot, supplyData} from "./equipment.mjs";
+import {AMMUNITION_TYPE, ammoRangeBands, ammunitionNameFlag, chargeExpired, isAmmunitionSupply, magazineShot,
+  parseAmmunitionFlags, supplyData} from "./equipment.mjs";
 import {formatMagazineNames, magazineNames} from "./magazine-profile.mjs";
 import {ATTACHMENT_TYPE} from "./attachments.mjs";
 import {damageBands, supplyDamageOverride, validDamageFormula} from "./range-damage.mjs";
+import {ammoBehaviorDocument, ammoBehaviorLabels, ammoBehaviorTriggers, ammoBehaviors} from "./ammunition-behaviors.mjs";
 
 const defaultIcon = "icons/weapons/ammunition/arrows-war-white.webp";
 const needsDefaultIcon = img => !img || img === "icons/svg/item-bag.svg" || img === "icons/svg/mystery-man.svg"
@@ -38,12 +40,16 @@ export function registerAmmunition() {
         && game.settings.get("swade-grid-inventory", "bulkEnabled") === true;
       const magazine = system.subtype === "magazine", power = system.subtype === "charge";
       const shotName = magazine && system.charges.default?.value && magazineShot(this.item)?.name;
+      const behaviors = Object.entries(ammoBehaviorLabels).map(([type, label]) =>
+        ({type, label, ...supply.behaviors?.[type], when: supply.behaviors?.[type]?.when ?? "use"}));
       return {...context, item: this.item, system, supply, showBulk, magazine, power, hasPool: magazine || power,
+        behaviors, behaviorTriggers: ammoBehaviorTriggers,
         damageBands: damageBands.map(band => ({band, label: band[0].toUpperCase() + band.slice(1), value: supply.rangeDamage?.[band]})),
         displayImg: this.item.img,
         expired: power && chargeExpired(supply),
         loose: !magazine && !power, charge: magazine || power ? system.charges.default ?? {value: 1, max: 1} : {value: 1, max: 1},
         raiseDice: [0, 4, 6, 8, 10, 12].map(value => ({value, label: value ? `d${value}` : "Inherit", selected: value === (supply.raiseDie ?? 0)})),
+        ammoFlags: parseAmmunitionFlags([ammunitionNameFlag(this.item.name), ...parseAmmunitionFlags(supply.ammoFlags)]).join(", "),
         rollFlags: (supply.flags ?? []).join(", "), forMagazines: formatMagazineNames(supply.forMagazines),
         shotHeavyOn: supply.heavy === true, shotHeavyOff: supply.heavy === false, shotName,
         bulk: this.item.flags["swade-grid-inventory"]?.item?.bulk?.value ?? ""};
@@ -53,6 +59,14 @@ export function registerAmmunition() {
       await super._onRender(context, options);
       const select = this.element.querySelector('[name="system.subtype"]');
       const byRange = this.element.querySelector("[data-ammo-damage-toggle]");
+      const name = this.element.querySelector('[name="name"]');
+      const flags = this.element.querySelector('[name="flags.swade-better-combat.supply.ammoFlags"]');
+      let nameFlag = ammunitionNameFlag(name.value);
+      name.addEventListener("input", () => {
+        const custom = parseAmmunitionFlags(flags.value).filter(flag => flag !== nameFlag);
+        nameFlag = ammunitionNameFlag(name.value);
+        flags.value = parseAmmunitionFlags([nameFlag, ...custom]).join(", ");
+      });
       const update = () => {
         const power = select.value === "charge", loose = select.value === "loose";
         this.element.querySelector("[data-charge-pool]").hidden = loose;
@@ -60,6 +74,7 @@ export function registerAmmunition() {
         for (const field of this.element.querySelectorAll("[data-power-only]")) field.hidden = !power;
         this.element.querySelector("[data-ammo-range]").hidden = power;
         this.element.querySelector("[data-ammo-damage]").hidden = power;
+        this.element.querySelector("[data-ammo-only]").hidden = power;
         this.element.querySelector("[data-ammo-damage-flat]").hidden = byRange.checked;
         this.element.querySelector("[data-ammo-damage-bands]").hidden = !byRange.checked;
         this.element.querySelector("[data-heavy-label]").textContent = power ? "Heavy Weapon / Armor" : "Heavy Weapon";
@@ -69,12 +84,66 @@ export function registerAmmunition() {
       select.addEventListener("change", update);
       byRange.addEventListener("change", update);
       update();
+      for (const row of this.element.querySelectorAll("[data-ammo-behavior]")) {
+        const type = row.dataset.ammoBehavior;
+        const toggle = row.querySelector('input[type="checkbox"]');
+        const fields = row.querySelector("[data-ammo-behavior-fields]");
+        const uuid = row.querySelector("[data-ammo-reference]");
+        const link = row.querySelector("[data-ammo-link]");
+        const remove = row.querySelector("[data-ammo-remove]");
+        let document;
+        async function refreshLink() {
+          const value = uuid.value.trim();
+          const resolved = value && await ammoBehaviorDocument(type, value).catch(() => null);
+          if (!row.isConnected || value !== uuid.value.trim()) return;
+          document = resolved;
+          link.hidden = !document;
+          remove.hidden = !value;
+          uuid.hidden = !!document;
+          if (!document) return;
+          uuid.value = document.uuid;
+          link.querySelector("span").textContent = document.name;
+          const img = link.querySelector("img");
+          img.src = document.img || "icons/svg/item-bag.svg";
+        }
+        toggle.addEventListener("change", () => { fields.hidden = !toggle.checked; });
+        uuid.addEventListener("change", () => void refreshLink());
+        remove.addEventListener("click", () => {
+          uuid.value = "";
+          void refreshLink().then(() => uuid.focus());
+        });
+        link.addEventListener("click", () => document?.sheet?.render({force: true}));
+        const zone = uuid.parentElement;
+        zone.addEventListener("dragover", event => { if (this.isEditable) event.preventDefault(); });
+        zone.addEventListener("drop", event => {
+          if (!this.isEditable) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const data = foundry.applications.ux.TextEditor.implementation.getDragEventData(event);
+          if (data.uuid) {
+            uuid.value = data.uuid;
+            void refreshLink();
+          }
+        });
+        void refreshLink();
+      }
       const capacity = this.element.querySelector('[name="magazineCapacity"]');
       const rounds = this.element.querySelector('[name="magazineRounds"]');
       capacity.addEventListener("change", () => {
         const max = capacity.valueAsNumber;
         if (Number.isSafeInteger(max) && max > 0 && rounds.valueAsNumber > max) rounds.value = max;
       });
+    }
+
+    async _processSubmitData(event, form, data, options) {
+      const supply = data.flags?.[MODULE_ID]?.supply;
+      if (supply && data.system.subtype !== "charge") {
+        for (const [type, {uuid}] of Object.entries(ammoBehaviors(supply.behaviors))) {
+          if (!await ammoBehaviorDocument(type, uuid).catch(() => null))
+            throw new Error(`Choose an accessible reference for ${ammoBehaviorLabels[type]}.`);
+        }
+      }
+      return super._processSubmitData(event, form, data, options);
     }
 
     _processFormData(event, form, formData) {
@@ -108,7 +177,9 @@ export function registerAmmunition() {
       supply.damageDieSteps = optionalNumber(supply.damageDieSteps) ?? (loose ? null : 0);
       if (supply.damageDieSteps !== null && (!Number.isInteger(supply.damageDieSteps) || Math.abs(supply.damageDieSteps) > 4))
         throw new Error("Enter a whole number from −4 to 4 for damage die steps.");
-      supply.flags = [...new Set(String(supply.flags ?? "").split(/[,\n]/).map(flag => flag.trim().toLowerCase()).filter(Boolean))];
+      const nameFlag = ammunitionNameFlag(data.name ?? this.item.name);
+      supply.ammoFlags = parseAmmunitionFlags(supply.ammoFlags).filter(flag => flag !== nameFlag);
+      supply.flags = parseAmmunitionFlags(supply.flags);
       const bulk = data.flags["swade-grid-inventory"]?.item?.bulk;
       if (bulk && !/^(?:|L|\d+)$/i.test(bulk.value.trim())) throw new Error("Bulk must be blank, L, or a nonnegative whole number.");
       const {magazineRounds, magazineCapacity} = data;

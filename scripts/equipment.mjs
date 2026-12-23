@@ -8,6 +8,7 @@ import {shotgunDefaults, supplyDamageOverride} from "./range-damage.mjs";
 import {applyShotToMagazine, magazineNames, shotOverrides} from "./magazine-profile.mjs";
 import {ChargeDeadlines} from "./charge-deadlines.mjs";
 import {parseReach} from "./targeting-range.mjs";
+import {ammoBehaviors} from "./ammunition-behaviors.mjs";
 
 export const equipmentData = item => item?.getFlag?.(MODULE_ID, "equipment") ?? {};
 export function shotgunDamage(item) {
@@ -156,17 +157,21 @@ export function supplyProfile(item, {legacy = false, includeApplications = true}
   const applications = includeApplications && item.effects?.size
     ? globalThis.game?.modules?.get("swade-better-effects")?.api?.snapshotItemApplications?.(item) : null;
   const damageOverride = identity.kind === "ammo" && supplyDamageOverride(data);
+  const behaviors = identity.kind === "ammo" && ammoBehaviors(data.behaviors);
+  const ammoFlags = identity.kind === "ammo" ? parseAmmunitionFlags(data.ammoFlags) : [];
   return {
     ...identity, name: item.name,
     attack: Number(data.attack) || 0, damage: data.damage?.trim() || "", ap: Number(data.ap) || 0,
     heavy: data.heavy === true, armor: Number(data.armor) || 0, toughness: Number(data.toughness) || 0,
     flags: data.flags ?? [], range: data.range?.trim() || "",
+    ...(ammoFlags.length ? {ammoFlags} : {}),
     attackNote: data.attackNote?.trim() || "", damageNote: data.damageNote?.trim() || "",
     raiseDie: whole(data.raiseDie), expendable: data.expendable === true,
     ...(isAmmunition(item) ? {destroyWhenEmpty: item.system.destroyWhenEmpty !== false} : {}),
     capacity: whole(isCharge(item) ? defaultCharge(item)?.max : data.capacity),
     duration: isCharge(item) ? whole(Number(data.durationHours) * 3600) : 0, weight: Number(item.system.weight) || 0,
     ...(applications?.length ? {applications} : {}),
+    ...(behaviors && Object.keys(behaviors).length ? {ammoBehaviors: behaviors} : {}),
     ...(Number.isFinite(Number(data.rangeScale)) && Number(data.rangeScale) > 0 && Number(data.rangeScale) !== 1
       ? {rangeScale: Number(data.rangeScale)} : {}),
     ...(Number.isSafeInteger(data.damageDieSteps) && data.damageDieSteps ? {damageDieSteps: data.damageDieSteps} : {}),
@@ -184,7 +189,9 @@ export function ammoVariant(profile) {
   if (profile.damageOverride) values.push(["damageOverride", profile.damageOverride]);
   if (profile.rangeScale) values.push(["rangeScale", profile.rangeScale]);
   if (profile.damageDieSteps) values.push(["damageDieSteps", profile.damageDieSteps]);
+  if (profile.ammoBehaviors) values.push(["behaviors", profile.ammoBehaviors]);
   if (profile.shotVariant) values.push(["magazineShot", profile.shotVariant]);
+  if (profile.ammoFlags?.length) values.push(["ammoFlags", [...profile.ammoFlags].sort()]);
   return JSON.stringify(values);
 }
 
@@ -294,13 +301,33 @@ function ammoUpdate(item, batches) {
 }
 
 export function supplyFits(item, supply, kind = "ammo") {
-  return fitsSupply(item, supply, kind, supplyCodes(item, kind));
+  return fitsSupply(item, supply, kind, supplyCompatibility(item, kind));
 }
 
-function supplyCodes(item, kind) {
+export function parseAmmunitionFlags(value) {
+  const flags = Array.isArray(value) ? value : String(value ?? "").split(/[,\n]/);
+  return [...new Set(flags.map(flag => String(flag).trim().toLowerCase()).filter(Boolean))];
+}
+
+export function ammunitionNameFlag(name) {
+  return String(name ?? "").normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+}
+
+function supplyCompatibility(item, kind) {
   const data = equipmentData(item);
   const entries = kind === "pack" ? data.packs : data.ammunition;
-  return entries?.length ? new Set(entries.map(entry => compatibleCode(entry.code, kind))) : null;
+  const codes = entries?.length ? new Set(entries.map(entry => compatibleCode(entry.code, kind))) : null;
+  const flags = kind === "ammo" ? parseAmmunitionFlags(magazineNames(data.acceptedAmmoFlags)) : [];
+  if (!codes && !flags.length) return null;
+  const exact = new Set(flags.filter(flag => !flag.includes("*")));
+  const wildcards = flags.filter(flag => flag.includes("*")).map(flag => new RegExp(`^${flag.split(/\*+/)
+    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
+  return {codes, matchesFlags: flags.length ? (name, supply) => {
+    const candidates = [ammunitionNameFlag(name), name?.trim().toLowerCase(),
+      ...parseAmmunitionFlags(supply.ammoFlags), ...parseAmmunitionFlags(supply.flags)];
+    return candidates.some(flag => flag && (exact.has(flag) || wildcards.some(pattern => pattern.test(flag))));
+  } : null};
 }
 
 function compatibleCode(code, kind) {
@@ -310,11 +337,13 @@ function compatibleCode(code, kind) {
 
 const hasMagazineFeed = item => item.system.reloadType === "magazine" || ammoState(item).magazine;
 
-function fitsSupply(item, supply, kind, codes, usesMagazine = () => hasMagazineFeed(item)) {
+function fitsSupply(item, supply, kind, compatibility, usesMagazine = () => hasMagazineFeed(item)) {
   if (supply === item || !isCombatSupply(supply)) return false;
   const data = supplyData(supply);
   const identity = identifySupply(supply, data, kind === "ammo" && supply.name === item.system.ammo);
-  if (identity?.kind !== kind || codes && !codes.has(compatibleCode(identity.code, kind))) return false;
+  if (identity?.kind !== kind) return false;
+  if (compatibility && !compatibility.codes?.has(compatibleCode(identity.code, kind))
+    && !compatibility.matchesFlags?.(supply.name, data)) return false;
   if (kind === "ammo" && isShot(supply) && magazineNames(data.forMagazines).length && usesMagazine()) return false;
   return true;
 }
@@ -322,10 +351,10 @@ function fitsSupply(item, supply, kind, codes, usesMagazine = () => hasMagazineF
 export function compatibleSupplies(item, kind) {
   const items = item.actor?.items;
   if (!items) return [];
-  const codes = supplyCodes(item, kind);
+  const compatibility = supplyCompatibility(item, kind);
   let magazine;
   const usesMagazine = () => magazine ??= hasMagazineFeed(item);
-  return items.filter(supply => fitsSupply(item, supply, kind, codes, usesMagazine));
+  return items.filter(supply => fitsSupply(item, supply, kind, compatibility, usesMagazine));
 }
 
 export function chargeTrigger(item) {
@@ -454,6 +483,7 @@ export async function commitAttack(item, attack, roll, {hit = false} = {}) {
   const {rounds, packId, powerCost, burnout, hitCost, powerRequired} = attack;
   const reroll = !!roll.rerollMode;
   const spendsAmmo = !reroll && rounds;
+  attack.ammoUsed = false;
   const usedRules = !reroll && attack.powerRules?.length;
   if (!spendsAmmo && (reroll || !powerCost) && !burnout && !hitCost && !powerRequired && !usedRules) return;
   return withInventory(item.actor, async () => {
@@ -513,6 +543,7 @@ export async function commitAttack(item, attack, roll, {hit = false} = {}) {
         throw new Error("Foundry or another module prevented the attack from spending its resources.");
     }
     if (hitCost && (paid || hitSpend)) attack.powerPaidOnHit = true;
+    if (spendsAmmo) attack.ammoUsed = true;
     if (usedRules || hitSpend) playPoweredSounds((attack.powerRules ?? []).filter(rule =>
       rule.trigger === SUCCESSFUL_ATTACK ? hit && !paid : !reroll), "soundUse");
     if (burnoutName) {
@@ -988,10 +1019,10 @@ function looseAmmoChoice(item, source, onlySource) {
   const variant = ammoVariant(profile);
   const choice = {variant, profile, reserve: quantity, sources: [source]};
   if (onlySource) return choice;
-  const codes = supplyCodes(item, "ammo");
+  const compatibility = supplyCompatibility(item, "ammo");
   for (const other of item.actor.items.filter(entry => entry !== source && entry.name === source.name)) {
     const available = whole(other.system.quantity);
-    if (!available || magazineCharge(other) || !fitsSupply(item, other, "ammo", codes)
+    if (!available || magazineCharge(other) || !fitsSupply(item, other, "ammo", compatibility)
       || ammoVariant(supplyProfile(other, {legacy: true})) !== variant) continue;
     choice.sources.push(other);
     choice.reserve += available;
@@ -1265,7 +1296,9 @@ export function installEquipment(openReload) {
       actor.render(false);
       for (const item of items) {
         item.render(false);
-        if (item.type === "gear" && time >= timed.get(item)?.expiresAt) Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
+        if (time >= timed.get(item)?.expiresAt
+          && (item.type === "gear" || item.type === "weapon" && item.getFlag(MODULE_ID, "gearToggleState")?.id))
+          Hooks.callAll("swadeBetterCombatGearChargeTimer", item);
       }
     }
   });

@@ -5,7 +5,7 @@ import {forceWildAttack, hasTheDrop, isWildAttackModifier, maneuverDamageModifie
 import {playAttackSound, playWeaponSound, prepareAttackSound} from "./weapon-sfx.mjs";
 import {attachmentModifiers, isAttachmentToggle, mountParent} from "./attachments.mjs";
 import {toggleAttachment} from "./attachment-toggle.mjs";
-import {isGearToggle, toggleGear} from "./gear-toggle.mjs";
+import {isGearToggle, toggleGear, usableDamageEffects} from "./gear-toggle.mjs";
 import {illuminationRelief, usesAutomaticIllumination} from "./illumination.mjs";
 import {stunChargeArmed, usesStunCharge} from "./stun-charge-rules.mjs";
 import {runStunChargeMacro} from "./stun-charge.mjs";
@@ -14,7 +14,7 @@ import {aimMacroUuid} from "./aim-library.mjs";
 import {suppressionMacroUuid} from "./suppression-library.mjs";
 import {suppressiveFire} from "./suppressive-fire.mjs";
 import {poweredDamageFormula, poweredRollChanges} from "./powered-actions.mjs";
-import {runPoweredBehaviors} from "./powered-outcomes.mjs";
+import {ammunitionOnUse, runPoweredBehaviors} from "./powered-outcomes.mjs";
 import {t} from "./i18n.mjs";
 import {adjustRecoil, stationaryRecoil, withRecoil} from "./recoil.mjs";
 import {measuredRangeBand, rangedDamageFormula} from "./range-damage.mjs";
@@ -60,6 +60,7 @@ export async function spendStationResources(item, message) {
   const roll=message.significantRoll;
   await commitAttack(item,attack,roll,{hit:!!attack.hitCost && successfulAttack(attack,roll,message)});
   if (attack.powerPaidOnHit) await message.setFlag(MODULE_ID,"attack.powerPaidOnHit",true);
+  if (attack.ammoUsed) await ammunitionOnUse(attack, message, item);
   return rounds>0;
 }
 const runningMacros = new WeakSet();
@@ -579,6 +580,12 @@ export function installAttacks(openReload) {
       return null;
     }
     const configured = {...damageOptions(this, options, profiles)};
+    const usable = this.type === "weapon" ? usableDamageEffects(this) : [];
+    if (usable.length) {
+      configured.additionalMods = [...configured.additionalMods ?? [], ...usable.filter(effect => effect.bonus)
+        .map(effect => ({label: effect.name.replace(/[\[\]]/g, ""), value: String(effect.bonus)}))];
+      configured.effectFlags = [...new Set([...configured.effectFlags ?? [], ...usable.flatMap(effect => effect.flags)])];
+    }
     const base = weaponDamageFormula(this, options, profiles);
     if (base) configured.dmgOverride = base;
     if (boost.damage.length) configured.dmgOverride = poweredDamageFormula(base, boost);

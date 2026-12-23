@@ -1,7 +1,8 @@
 import {MODULE_ID, combatActionTaken, report, wrapMethod} from "./shared.mjs";
-import {equipmentData, gearChargeTimer, powerState, withInventory} from "./equipment.mjs";
+import {equipmentData, gearChargeTimer, powerState, whole, withInventory} from "./equipment.mjs";
 import {runPoweredBehaviors} from "./powered-outcomes.mjs";
 import {playCombatSound} from "./weapon-sfx.mjs";
+import {flamingBladeEffect} from "./flaming-blade.mjs";
 
 export const gearToggleAction = "bc-gear-toggle";
 const configKey = "gearToggle";
@@ -9,14 +10,33 @@ const stateKey = "gearToggleState";
 const effectKey = "gearToggleEffect";
 export const gearToggleConfig = item => item.getFlag(MODULE_ID, configKey) ?? {};
 export const gearIsOn = item => !!item.getFlag(MODULE_ID, stateKey)?.id;
-export const gearNeedsCharge = item => !!equipmentData(item).powered && !powerState(item).active;
-export const isGearToggle = (item, action) => item?.type === "gear" && action === gearToggleAction;
+const supportsToggle = item => item?.type === "gear" || item?.type === "weapon";
+export const gearNeedsCharge = item => (item.type === "weapon" ? gearToggleConfig(item).requiresCharge : equipmentData(item).powered)
+  && !powerState(item).active;
+export const isGearToggle = (item, action) => supportsToggle(item) && action === gearToggleAction;
+export const rechargeUnits = {rounds: "Rounds", minutes: "Minutes", hours: "Hours", days: "Days"};
+
+export function gearUses(config) {
+  const uses = config.uses ?? {};
+  const max = uses.max == null ? null : whole(uses.max);
+  const value = uses.value == null ? max : Math.min(max ?? Infinity, whole(uses.value));
+  return {max, value, rechargeAmount: Math.max(1, whole(uses.rechargeAmount ?? 1)),
+    rechargeEvery: Math.max(1, whole(uses.rechargeEvery ?? 1)), rechargeUnit: Object.hasOwn(rechargeUnits, uses.rechargeUnit) ? uses.rechargeUnit : "hours"};
+}
+
+export function usableDamageEffects(item) {
+  return [...item.effects ?? []].flatMap(effect => {
+    const damage = effect.getFlag(MODULE_ID, "usableDamage");
+    return damage && effect.active && (effect.duration?.value == null || effect.duration.remaining > 0)
+      ? [{name: effect.name, bonus: Number(damage.bonus) || 0, flags: damage.flags ?? []}] : [];
+  });
+}
 
 export const gearBehaviorTypes = {effect: "Apply Effect", macro: "Run Macro", request: "Request Roll", dice: "Roll Dice"};
 
 async function setGearState(item, state) {
   const pack = equipmentData(item).pack;
-  const next = gearChargeTimer(pack, !!state);
+  const next = item.type === "gear" ? gearChargeTimer(pack, !!state) : pack;
   const path = `flags.${MODULE_ID}.`;
   const update = {[path + (state ? stateKey : "-=" + stateKey)]: state};
   if (pack !== next) update[path + "equipment.pack"] = next;
@@ -25,21 +45,30 @@ async function setGearState(item, state) {
 
 export async function gearBehaviorDocument(item, uuid, type) {
   if (!uuid) return;
-  const doc = uuid.startsWith(".ActiveEffect.") ? item.effects.get(uuid.split(".").at(-1)) : await foundry.utils.fromUuid(uuid);
+  let doc;
+  if (type === "effect" && uuid.startsWith(".ActiveEffect.")) {
+    const id = uuid.split(".").at(-1);
+    doc = item.effects.get(id);
+    if (!doc && id === flamingBladeEffect._id && item.isOwner) {
+      doc = new CONFIG.ActiveEffect.documentClass(structuredClone(flamingBladeEffect), {parent: item});
+    }
+  } else {
+    doc = await foundry.utils.fromUuid(uuid, {relative: item});
+  }
   if (!doc?.testUserPermission(game.user, "LIMITED")) return;
   if (type === "macro" ? doc.documentName === "Macro" : doc.documentName === "ActiveEffect"
     || doc.documentName === "Item" && doc.effects?.size) return doc;
 }
 
-function gearEffectData(effect, item, id, transfer) {
+function gearEffectData(effect, item, id, transfer, usable) {
   const data = effect.toObject();
   for (const field of ["_id", "_stats", "folder", "sort"]) delete data[field];
   data.origin = item.uuid;
   data.transfer = transfer && data.type !== "modifier";
   data.disabled = false;
-  data.start = null;
-  data.duration = {};
-  ((data.flags ??= {})[MODULE_ID] ??= {})[effectKey] = {source: item.uuid, id};
+  data.start = usable ? CONFIG.ActiveEffect.documentClass.getEffectStart() : null;
+  data.duration = usable ? {...data.duration, expired: false} : {};
+  ((data.flags ??= {})[MODULE_ID] ??= {})[effectKey] = {source: item.uuid, id, ...(usable && {usable: true})};
   const effectFlags = data.flags["swade-better-effects"];
   if (effectFlags) for (const key of ["lingeringState", "lingeringParent", "lingeringProgress", "lingeringAppliedTurn", "lingeringSource"])
     delete effectFlags[key];
@@ -83,7 +112,7 @@ async function turnOff(item, state) {
   }
 }
 
-async function applyEffects(item, behaviors, targets) {
+async function applyEffects(item, behaviors, targets, commit, usable = false) {
   const id = foundry.utils.randomID();
   const applications = new Map();
   for (const behavior of behaviors) {
@@ -97,7 +126,7 @@ async function applyEffects(item, behaviors, targets) {
     if (parents.some(parent => !parent.isOwner)) throw new Error("You need ownership of each target to apply this gear’s effects.");
     for (const parent of parents) {
       if (!applications.has(parent)) applications.set(parent, []);
-      applications.get(parent).push(...effects.map(effect => gearEffectData(effect, item, id, parent === item)));
+      applications.get(parent).push(...effects.map(effect => gearEffectData(effect, item, id, parent === item, usable)));
     }
   }
   const state = {id, targets: [...applications.keys()].filter(parent => parent !== item && parent !== item.actor).map(parent => parent.uuid)};
@@ -106,7 +135,7 @@ async function applyEffects(item, behaviors, targets) {
       const applied = await parent.createEmbeddedDocuments("ActiveEffect", effects);
       if (applied.length !== effects.length) throw new Error("Could not apply all gear effects.");
     }
-    await setGearState(item, state);
+    await commit(state);
   } catch (error) {
     await clearEffects(item, state).catch(report);
     throw error;
@@ -114,13 +143,13 @@ async function applyEffects(item, behaviors, targets) {
 }
 
 export function editGearToggle(item, change) {
-  if (item.type !== "gear" || !item.isOwner) return;
+  if (!supportsToggle(item) || !item.isOwner) return;
   return withInventory(item.actor ?? item, async () => {
     const config = gearToggleConfig(item);
     const next = change(structuredClone(config));
     const state = item.getFlag(MODULE_ID, stateKey);
-    if (!next.enabled && equipmentData(item).pack) throw new Error("Unload the charge before turning off Toggleable.");
-    if (state && !next.enabled) {
+    if (!next.enabled && item.type === "gear" && equipmentData(item).pack) throw new Error("Unload the charge before turning off Toggleable.");
+    if (state && (!next.enabled || next.usable)) {
       await turnOff(item, state);
     }
     await item.setFlag(MODULE_ID, configKey, next);
@@ -130,7 +159,7 @@ export function editGearToggle(item, change) {
 const toggling = new WeakSet();
 
 export async function toggleGear(item) {
-  if (item?.type !== "gear" || !item.isOwner || !item.actor?.isOwner || toggling.has(item)) return;
+  if (!supportsToggle(item) || !item.isOwner || !item.actor?.isOwner || toggling.has(item)) return;
   toggling.add(item);
   try {
     const targets = [...game.user.targets].map(token => token.document ?? token).filter(token => token.actor);
@@ -139,18 +168,29 @@ export async function toggleGear(item) {
       if (!config.enabled) return;
       const state = item.getFlag(MODULE_ID, stateKey);
       const behaviors = config.behaviors ?? [];
-      if (state) {
+      const usable = config.usable === true;
+      if (usable) {
+        const uses = gearUses(config);
+        if (uses.value === 0) throw new Error(`${item.name} has no uses remaining.`);
+        if (gearNeedsCharge(item)) throw new Error("Load a compatible charge before using this item.");
+        if (behaviors.some(behavior => behavior.type === "request" && behavior.recipient === "target"
+          && (behavior.when ?? "on") === "on") && !targets.length) throw new Error("Target a token before using this item.");
+        await applyEffects(item, behaviors, targets, async () => {
+          if (uses.value !== null && !await item.setFlag(MODULE_ID, "gearToggle.uses", {...uses, value: uses.value - 1}))
+            throw new Error("The remaining uses could not be saved.");
+        }, true);
+      } else if (state) {
         await turnOff(item, state);
       } else {
         if (gearNeedsCharge(item)) throw new Error("Load a usable charge before switching this gear on.");
-        await applyEffects(item, behaviors, targets);
+        await applyEffects(item, behaviors, targets, state => setGearState(item, state));
       }
-      const when = state ? "off" : "on";
+      const when = !usable && state ? "off" : "on";
       return {behaviors: behaviors.filter(behavior => behavior.type !== "effect" && (behavior.when ?? "on") === when),
-        toggleActive: !state, sound: config.sounds?.[when]};
+        toggleActive: when === "on", sound: config.sounds?.[when], usable};
     });
     if (!event) return;
-    combatActionTaken(item.actor, {item, action: event.toggleActive ? "Switch on" : "Switch off"});
+    combatActionTaken(item.actor, {item, action: event.usable ? "Use" : event.toggleActive ? "Switch on" : "Switch off"});
     void playCombatSound(event.sound).catch(error => console.warn(MODULE_ID + " | Gear sound", error));
     const {behaviors, toggleActive} = event;
     for (const behavior of behaviors) {
@@ -166,35 +206,39 @@ export async function toggleGear(item) {
 export function installGearToggles() {
   wrapMethod(CONFIG.Item.documentClass.prototype, "prepareDerivedData", function (original, ...args) {
     const result = original(...args);
-    if (this.type === "gear" && this.system.actions?.additional && gearToggleConfig(this).enabled) {
-      this.system.actions.additional[gearToggleAction] = {name: "Toggle: " + this.name, type: "macro", resourcesUsed: 0, resolved: true};
+    if (supportsToggle(this) && this.system.actions?.additional && gearToggleConfig(this).enabled) {
+      const {usable} = gearToggleConfig(this);
+      this.system.actions.additional[gearToggleAction] = {name: (usable ? "Use: " : "Toggle: ") + this.name,
+        type: "macro", resourcesUsed: 0, resolved: true};
     }
     return result;
   });
   Hooks.on("preCreateItem", (item, data) => {
-    if (item.type !== "gear" || !item.getFlag(MODULE_ID, stateKey)) return;
+    if (!supportsToggle(item)) return;
+    const effects = data.effects ?? item.toObject().effects;
+    if (!item.getFlag(MODULE_ID, stateKey) && !effects.some(effect => effect.flags?.[MODULE_ID]?.[effectKey])) return;
     item.updateSource({[`flags.${MODULE_ID}.-=${stateKey}`]: null,
-      effects: (data.effects ?? item.toObject().effects).filter(effect => !effect.flags?.[MODULE_ID]?.[effectKey])});
+      effects: effects.filter(effect => !effect.flags?.[MODULE_ID]?.[effectKey])});
   });
   Hooks.on("deleteItem", (item, _options, userId) => {
-    if (item.type !== "gear" || userId !== game.user.id) return;
+    if (!supportsToggle(item) || userId !== game.user.id) return;
     const state = item.getFlag(MODULE_ID, stateKey);
     if (state) void clearEffects(item, state, {deleted: true}).catch(report);
   });
   const stopIfUnpowered = (item, userId) => {
-    if (item.type !== "gear" || !item.actor?.isOwner || !gearToggleConfig(item).enabled) return;
+    if (!supportsToggle(item) || !item.actor?.isOwner || !gearToggleConfig(item).enabled) return;
     const authority = game.users.activeGM ?? (userId ? game.users.get(userId)
       : game.users.find(user => user.active && item.actor?.testUserPermission(user, "OWNER")));
     if (!authority?.isSelf) return;
     const running = gearIsOn(item);
     const pack = equipmentData(item).pack;
-    if (running ? !gearNeedsCharge(item) : pack === gearChargeTimer(pack, false)) return;
+    if (running ? !gearNeedsCharge(item) : item.type !== "gear" || pack === gearChargeTimer(pack, false)) return;
     void withInventory(item.actor, async () => {
       const state = item.getFlag(MODULE_ID, stateKey);
       if (state) {
         if (!gearNeedsCharge(item)) return;
         await turnOff(item, state);
-      } else {
+      } else if (item.type === "gear") {
         const current = equipmentData(item).pack;
         const paused = gearChargeTimer(current, false);
         if (current !== paused) await item.setFlag(MODULE_ID, "equipment.pack", paused);

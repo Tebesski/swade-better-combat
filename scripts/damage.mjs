@@ -140,7 +140,11 @@ async function commitDamage(message, token, values, onApplied) {
       const vehicle = actor.type === "vehicle" && game.modules.get("swade-better-vehicles")?.api?.takeDamage;
       if (vehicle) {
         const result = await vehicle(actor, {total: values.damage, ap: values.ap, heavyWeapon: values.heavyWeapon, message, betterCombat: true}, token);
-        return result && {wounds: result.wounds ?? 0, shaken: false};
+        if (!result) return result;
+        const applied = {wounds: result.wounds ?? 0, shaken: false};
+        onApplied(applied);
+        await poweredAfterDamage(message, token, applied);
+        return applied;
       }
       const effects = game.modules.get("swade-better-effects")?.api;
       if (actor.type !== "vehicle" && effects?.applyAutomaticDamage) return effects.applyAutomaticDamage(message, token, {onApplied});
@@ -198,8 +202,10 @@ async function resolveOne(message, token) {
   };
   const vehicle = game.modules.get("swade-better-vehicles")?.api?.takeDamage;
   if (actor.type === "vehicle" && vehicle) {
-    if (await vehicle(actor, {total: values.damage, ap: values.ap, heavyWeapon: values.heavyWeapon, message, betterCombat: true}, token)) {
+    const result = await vehicle(actor, {total: values.damage, ap: values.ap, heavyWeapon: values.heavyWeapon, message, betterCombat: true}, token);
+    if (result) {
       await markResolved(message, token);
+      await poweredAfterDamage(message, token, {wounds: result.wounds ?? 0, shaken: false});
     }
     return;
   }

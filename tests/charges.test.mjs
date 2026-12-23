@@ -196,6 +196,28 @@ test("toggleable gear spends timed charge only while switched on and preserves t
   assert.deepEqual(played, [["gear-on.ogg", true], ["gear-off.ogg", true], ["gear-on.ogg", true], ["gear-off.ogg", true]]);
 });
 
+test("a weapon toggle can require a charge without pausing the weapon’s charge timer", async () => {
+  const {actor, weapon, source, loaded} = fixture({durationHours: 1});
+  const flags = weapon.flags[moduleId];
+  flags.gearToggle = {enabled: true, requiresCharge: true};
+  weapon.effects = actor.effects = [];
+  game.user = {targets: new Set()};
+  const update = weapon.update.bind(weapon);
+  weapon.update = async changes => {
+    await update(changes);
+    if (changes[`flags.${moduleId}.gearToggleState`]) flags.gearToggleState = changes[`flags.${moduleId}.gearToggleState`];
+    if (`flags.${moduleId}.-=gearToggleState` in changes) delete flags.gearToggleState;
+    return weapon;
+  };
+  await assert.rejects(toggleGear(weapon), /usable charge/);
+  await servicePack(weapon, "install", source.id);
+  const expiresAt = loaded().expiresAt;
+  assert.equal(await toggleGear(weapon), true);
+  assert.equal(await toggleGear(weapon), false);
+  assert.equal(loaded().expiresAt, expiresAt);
+  assert.equal(loaded().remainingDuration, null);
+});
+
 test("a rejected gear toggle restores the original state and its owned effects", async () => {
   const {actor, weapon: gear} = fixture();
   const flags = gear.flags[moduleId], stateKey = `flags.${moduleId}.gearToggleState`;

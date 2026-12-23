@@ -23,6 +23,10 @@ function mountedLaser(host) {
 export function activeLaser(actor, item) {
   const mounted = mountedLaser(item);
   if (mounted) return mounted;
+  if (item?.type === "weapon" && gearIsOn(item) && !gearNeedsCharge(item)) {
+    const {enabled, laser} = gearToggleConfig(item);
+    if (enabled && laser?.enabled) return laser;
+  }
   const carried = CONFIG.SWADE.CONST.EQUIP_STATE.CARRIED;
   let worn;
   for (const gear of actor.items) {

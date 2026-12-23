@@ -6,6 +6,11 @@
   <div class="better-combat-ammo-drop">
     <i class="fa-solid fa-box-open" aria-hidden="true"></i> {{dropLabel}}
   </div>
+  {{#unless power}}
+    <label class="form-group stacked"><span>Accepted ammunition flags</span>
+      <input type="text" name="acceptedAmmoFlags" value="{{acceptedAmmoFlags}}" placeholder="arrow, *bolt*">
+    </label>
+  {{/unless}}
   {{#if entries.length}}
     <ul class="better-combat-ammo-list">
       {{#each entries}}

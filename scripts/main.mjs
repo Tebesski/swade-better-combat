@@ -29,9 +29,10 @@ import {installLegacyCombat} from "./legacy-combat.mjs";
 import {armorDefenseFor, installArmorCharges, spendArmorForDamage, waitForHitArmor} from "./armor-charges.mjs";
 import {canRecoverShaken, installStunCharge, runStunChargeMacro, stunAfterDamage} from "./stun-charge.mjs";
 import {registerBreachingSledgeMigration} from "./breaching-sledge.mjs";
+import {installSleepingShot, runSleepingShotMacro} from "./sleeping-shot.mjs";
 import {installReactions, registerReactions} from "./reactions.mjs";
 import {installPoweredOutcomes, poweredAfterDamage} from "./powered-outcomes.mjs";
-import {installGearToggles} from "./gear-toggle.mjs";
+import {gearToggleConfig, gearUses, installGearToggles} from "./gear-toggle.mjs";
 import {aim, installAim} from "./aim.mjs";
 import {aimActionId} from "./aim-library.mjs";
 import {installSuppression, suppressionCosts, suppressiveFire, supportsSuppression} from "./suppressive-fire.mjs";
@@ -81,6 +82,7 @@ Hooks.once("setup", () => {
   installPoweredOutcomes();
   installIncapacitation();
   installStunCharge();
+  installSleepingShot();
   registerBreachingSledgeMigration();
   installTurnActions();
   installAim();
@@ -112,6 +114,10 @@ Hooks.once("setup", () => {
       await waitForIncapacitation(actor);
       await waitForStanding(actor);
     },
-    endBerserk,
+    endBerserk, runSleepingShotMacro,
+    usableItemUses(item) {
+      const config = gearToggleConfig(item);
+      return config.enabled && config.usable ? gearUses(config) : null;
+    },
     armorDefenseFor, spendArmorForDamage, waitForHitArmor, canRecoverShaken, runStunChargeMacro, stunAfterDamage, poweredAfterDamage});
 });

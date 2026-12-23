@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {AMMUNITION_TYPE, ammoChoices, ammoState, ammoVariant, canUnloadMagazine, commitAttack, compatibleSupplies, damageOptions, loadedAmmoInfo,
   loadedAmmoRange, loadMagazineShots, magazineShot, magazineShotPlan, reloadAmmo, supplyProfile, unloadAmmo, unloadMagazineShots,
-  weaponRangeInput, withInventory} from "../scripts/equipment.mjs";
+  supplyFits, weaponRangeInput, withInventory} from "../scripts/equipment.mjs";
 import {installAttacks, replaceAmmoRangeModifier} from "../scripts/attacks.mjs";
 import {applyShotToMagazine, formatMagazineNames, magazineNames} from "../scripts/magazine-profile.mjs";
 
@@ -10,14 +10,14 @@ const equipmentPath = "flags.swade-better-combat.equipment.ammo";
 const preferredAmmoPath = "flags.swade-better-combat.equipment.preferredAmmoVariant";
 const shotPath = "flags.swade-better-combat.magazineShot";
 
-function inventory({shots = 8, currentShots = 0, ammo, reloadType, autoReload} = {}) {
+function inventory({shots = 8, currentShots = 0, ammo, reloadType, autoReload, ammunition, acceptedAmmoFlags} = {}) {
   globalThis.foundry = {utils: {getProperty: (object, key) => key.split(".").reduce((part, name) => part?.[name], object),
     deepClone: structuredClone, isPlainObject: value => value?.constructor === Object}, data: {operators: {ForcedDeletion: {create: () => undefined},
     ForcedReplacement: {create: value => value}}}};
   const actor = {isOwner: true, items: new Map(), writes: 0};
   actor.items.filter = predicate => [...actor.items.values()].filter(predicate);
   actor.items.find = predicate => [...actor.items.values()].find(predicate);
-  const equipment = {ammo, autoReload};
+  const equipment = {ammo, autoReload, ammunition, acceptedAmmoFlags};
   const weapon = {id: "weapon", name: "Test weapon", type: "weapon", actor, isOwner: true,
     system: {isRanged: true, shots, currentShots, ap: 0, reloadType},
     getFlag: () => equipment, get _source() { return {system: this.system,
@@ -44,13 +44,14 @@ function inventory({shots = 8, currentShots = 0, ammo, reloadType, autoReload} =
       standalone: doc.type === AMMUNITION_TYPE, destroyWhenEmpty: doc.system.destroyWhenEmpty,
       supplyFlags: doc.flags["swade-better-combat"]}));
   function stock(id, quantity, {name = "Standard", damage = "+1", charges, capacity = 8, standalone, destroyWhenEmpty,
-    range, attackNote, damageNote, supplyFlags, code = "shared", forMagazines, ap} = {}) {
+    range, attackNote, damageNote, supplyFlags, code = "shared", forMagazines, ap, ammoFlags, rollFlags} = {}) {
     const type = standalone ? AMMUNITION_TYPE : charges === undefined ? "gear" : "consumable";
     const system = {quantity, destroyWhenEmpty, subtype: charges === undefined ? "loose" : "magazine",
       ...(charges === undefined ? {} : {charges: {
       hasCharges: true, charges: [{value: charges, max: capacity}]
     }})};
-    const flags = {"swade-better-combat": supplyFlags ?? {supply: {kind: "ammo", code, damage, range, attackNote, damageNote, forMagazines, ap}}};
+    const flags = {"swade-better-combat": supplyFlags ?? {supply: {kind: "ammo", code, damage, range, attackNote, damageNote, forMagazines, ap,
+      ammoFlags, flags: rollFlags}}};
     const item = {id, name, type, system, isOwner: true, actor, getFlag: (namespace, key) => flags[namespace]?.[key],
       _source: {system, flags}, toObject: () => structuredClone({name, type, system, flags})};
     actor.items.set(id, item);
@@ -58,6 +59,40 @@ function inventory({shots = 8, currentShots = 0, ammo, reloadType, autoReload} =
   }
   return {weapon, actor, stock};
 }
+
+test("ammunition flags and explicit links both accept stock for reload", async () => {
+  const {stock, weapon} = inventory({acceptedAmmoFlags: '*ARROW*, bolt, ".338 Magazine, 5 rounds"', ammunition: [{code: "linked"}]});
+  const named = stock("named", 2, {name: "Broadhead Arrow", standalone: true});
+  const custom = stock("custom", 3, {name: "Silver shaft", ammoFlags: ["arrow"]});
+  const roll = stock("roll", 1, {name: "Silver pin", rollFlags: ["Bolt"]});
+  const linked = stock("linked", 1, {code: "linked"});
+  const magazine = stock("magazine", 1, {name: ".338 Magazine, 5 rounds", charges: 5, standalone: true});
+  const unmatched = stock("unmatched", 1, {name: "Bolt case"});
+  const punctuation = stock("punctuation", 1, {name: "X338 Magazine, 5 rounds"});
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), [named, custom, roll, linked, magazine]);
+  assert.equal(supplyFits(weapon, punctuation), false);
+  assert.equal(await reloadAmmo(weapon, unmatched.id), false);
+  assert.equal(await reloadAmmo(weapon, custom.id, 2), true);
+  assert.equal(ammoState(weapon).rounds, 2);
+});
+
+test("a flags-only weapon still enforces Shot-to-magazine and supply-kind rules", () => {
+  const {stock, weapon} = inventory({acceptedAmmoFlags: ["*"], reloadType: "magazine"});
+  const shot = stock("shot", 1, {name: "Shot", standalone: true, forMagazines: ["Magazine"]});
+  const magazine = stock("magazine", 1, {name: "Magazine", charges: 5, standalone: true});
+  const pack = stock("pack", 1, {name: "Pack", supplyFlags: {supply: {kind: "pack", code: "pack"}}});
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), [magazine]);
+  assert.equal(supplyFits(weapon, shot), false);
+  assert.equal(supplyFits(weapon, pack, "pack"), true);
+});
+
+test("the generated name flag is hyphenated and follows ammunition renames", () => {
+  const {stock, weapon} = inventory({acceptedAmmoFlags: ["sleeping-arrow"]});
+  const arrow = stock("arrow", 1, {name: "Sleeping Arrow", standalone: true});
+  assert.equal(supplyFits(weapon, arrow), true);
+  arrow.name = "Tranquilizer Arrow";
+  assert.equal(supplyFits(weapon, arrow), false);
+});
 
 test("Shot compatibility is exact and the entire stack must fit", () => {
   const {stock} = inventory();

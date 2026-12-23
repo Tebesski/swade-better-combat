@@ -1,6 +1,7 @@
 import {MODULE_ID, report} from "./shared.mjs";
-import {equipmentData, isCombatSupply, SUCCESSFUL_ATTACK, supplyIdentity, withInventory} from "./equipment.mjs";
+import {equipmentData, isCombatSupply, parseAmmunitionFlags, SUCCESSFUL_ATTACK, supplyIdentity, withInventory} from "./equipment.mjs";
 import {automaticPowerAction, behaviorTypes, legacyPoweredActions, rollBehaviors} from "./powered-actions.mjs";
+import {formatMagazineNames, magazineNames} from "./magazine-profile.mjs";
 import {parseReach, parseTargetRange} from "./targeting-range.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
@@ -45,7 +46,24 @@ class SupplySettings extends HandlebarsApplicationMixin(ApplicationV2) {
         ?? known.find(item => matches(item, entry.code));
       return {key: entryKey(entry), uuid: supply?.uuid, img: supply?.img ?? entry.img ?? "icons/svg/item-bag.svg", name: supply?.name ?? entry.name};
     }));
-    return {entries, dropLabel: this.dropLabel};
+    return {entries, dropLabel: this.dropLabel,
+      acceptedAmmoFlags: formatMagazineNames(equipmentData(this.item).acceptedAmmoFlags)};
+  }
+
+  _attachPartListeners(partId, element, options) {
+    super._attachPartListeners(partId, element, options);
+    const field = element.querySelector('[name="acceptedAmmoFlags"]');
+    if (!field) return;
+    field.addEventListener("change", () => {
+      const acceptedAmmoFlags = parseAmmunitionFlags(magazineNames(field.value));
+      field.value = formatMagazineNames(acceptedAmmoFlags);
+      void this.save(() => ({acceptedAmmoFlags})).catch(report);
+    });
+    field.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      field.blur();
+    });
   }
 
   _attachFrameListeners() {

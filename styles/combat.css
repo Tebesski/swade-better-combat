@@ -51,6 +51,14 @@
 .better-combat-ammo-sheet-body :is(label, input, select) { min-width: 0; }
 .better-combat-ammo-note-field { display: grid; gap: .2rem; }
 .better-combat-ammo-note-field textarea { width: 100%; }
+.better-combat-ammo-behaviors { display: grid; gap: .55rem; }
+.better-combat-ammo-behaviors[hidden], .better-combat-ammo-behaviors [hidden],
+.better-combat-ammo-sheet-grid[hidden] { display: none !important; }
+.better-combat-ammo-behaviors [data-ammo-behavior-fields] { margin-block-start: .3rem; }
+.better-combat-ammo-behavior-link { justify-content: start; gap: .4rem; min-width: 0; height: auto; overflow-wrap: anywhere; }
+.better-combat-ammo-behaviors .better-combat-power-reference:has([data-ammo-remove][hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .better-combat-ammo-note { margin-block: .35rem; padding-inline-start: .5rem; border-inline-start: 2px solid currentColor; }
 .better-combat-ammo-note > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .better-combat-ammo-manager p { margin: 0; }
@@ -144,6 +152,26 @@
 .better-combat-power-reference > label { grid-column: 1 / -1; }
 .better-combat-power-reference :is([data-action="openSupply"], [data-gear-action="open"]) { justify-content: start; gap: .4rem; min-width: 0; height: auto; overflow-wrap: anywhere; }
 .better-combat-gear-toggle fieldset { display: grid; gap: .5rem; border: 0; padding: 0; min-width: 0; }
+.better-combat-gear-toggle .better-combat-usable-row { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
+.better-combat-gear-toggle .better-combat-usable-row input[type="number"] {
+  flex: none;
+  box-sizing: content-box;
+  inline-size: 2.4ch;
+  min-inline-size: 0;
+  padding-inline: .25em;
+  text-align: center;
+  appearance: textfield;
+}
+.better-combat-usable-row input[type="number"]::-webkit-inner-spin-button,
+.better-combat-usable-row input[type="number"]::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.better-combat-gear-toggle .better-combat-usable-row select { flex: 0 1 auto; inline-size: auto; min-inline-size: 0; }
+.application.sheet.swade .better-combat-gear-toggle details > summary {
+  display: list-item;
+  list-style-position: inside;
+  margin-inline-start: 0;
+  padding: 0;
+}
+.application.sheet.swade .better-combat-gear-toggle details > summary::before { content: none; }
 .better-combat-power-reference img { width: 1.4rem; height: 1.4rem; object-fit: contain; }
 .better-combat-override-mark { color: var(--color-text-accent); font-weight: 700; }
 .better-combat-powered-notes { border-inline-start: 2px solid var(--color-border, currentColor); padding-inline-start: .5rem; }

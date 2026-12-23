@@ -13,7 +13,7 @@ const defeatedId = () => CONFIG.specialStatusEffects.DEFEATED;
 const creature = actor => ["character", "npc"].includes(actor?.type);
 function status(actor, id) {
   const matches = effect => effect.statuses.has(id)
-    && (id !== INCAPACITATED || (!effect.statuses.has(defeatedId()) && !effect.flags?.[MODULE_ID]?.stunCharge));
+    && (id !== INCAPACITATED || (!effect.statuses.has(defeatedId()) && !effect.flags?.[MODULE_ID]?.stunCharge && !effect.flags?.[MODULE_ID]?.sleepingShot));
   return actor.effects.find(effect => effect.active && matches(effect)) ?? actor.effects.find(matches);
 }
 const automated = effect => effect?.flags?.[MODULE_ID]?.incapacityDefeat;
@@ -415,7 +415,7 @@ export function installIncapacitation() {
   async function sync(effect, userId, becameActive = false) {
     const actor = effect.parent;
     if (actor?.documentName !== "Actor" || !creature(actor) || !effect.statuses.has(INCAPACITATED)
-      || effect.statuses.has(defeatedId()) || effect.flags?.[MODULE_ID]?.stunCharge) return;
+      || effect.statuses.has(defeatedId()) || effect.flags?.[MODULE_ID]?.stunCharge || effect.flags?.[MODULE_ID]?.sleepingShot) return;
     const active = status(actor, INCAPACITATED)?.active;
     const defeat = status(actor, defeatedId());
     const handling = transitions.has(actor.uuid);
