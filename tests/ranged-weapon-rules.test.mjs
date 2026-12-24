@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {weaponDamageFormula} from "../scripts/attacks.mjs";
-import {ammoVariant, weaponMeleeReach, weaponRangeInput} from "../scripts/equipment.mjs";
+import {addWeaponFlags, ammoVariant, weaponMeleeReach, weaponRangeInput} from "../scripts/equipment.mjs";
 import {attackKind} from "../scripts/shared.mjs";
 import {damageRangeBand, shotgunDefaults, supplyDamageOverride} from "../scripts/range-damage.mjs";
 import {adjustRecoil, noteRecoilMovement, stationaryRecoil, withRecoil} from "../scripts/recoil.mjs";
@@ -208,4 +208,28 @@ test("weapon reach uses the highest active reach flag and preserves a mixed weap
   item.flags["swade-better-effects"].tags = ["reach-sideways"];
   item.system.range = "Reach+2";
   assert.equal(weaponMeleeReach(item), 3);
+});
+
+test("weapon flags follow the hand requirement and Range without replacing action-specific reach", t => {
+  const previous = globalThis.game;
+  t.after(() => { globalThis.game = previous; });
+  let twoHanded = true;
+  const item = {type: "weapon", system: {range: "Reach", actions: {additional: {sweep: {range: "Reach+4"}}}},
+    getFlag: (_scope, key) => key === "requiresTwoHands" ? twoHanded : undefined};
+  const getFlags = (document, _token, options) => {
+    const flags = [];
+    addWeaponFlags(document, flags, options);
+    return flags;
+  };
+  globalThis.game = {i18n: {localize: () => "Allonge"},
+    modules: new Map([["swade-better-effects", {api: {getFlags}}]])};
+  assert.deepEqual(getFlags(item), ["two-handed", "reach"]);
+  assert.equal(weaponMeleeReach(item, "sweep"), 5);
+  twoHanded = false;
+  item.system.range = "Reach+1";
+  assert.deepEqual(getFlags(item), ["reach-1"]);
+  item.system.range = "Allonge + 2″";
+  assert.deepEqual(getFlags(item), ["reach-2"]);
+  item.system.range = "10/20/40";
+  assert.deepEqual(getFlags(item), []);
 });

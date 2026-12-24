@@ -4,7 +4,7 @@ import {installAttacks, attackOutcome, attackRollShots, attackSource, copyAttack
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
 import {maneuverDamageModifiers, registerManeuvers} from "./maneuvers.mjs";
-import {ammoChoices, armedPoweredActions, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
+import {addWeaponFlags, ammoChoices, armedPoweredActions, bonusDamageFormula, canManageCharge, canUnloadMagazine, damageOptions, installEquipment, isAmmunitionSupply,
   isMagazineShotDrop, loadedAmmoInfo, loadedChargeInfo, reachFromFlags, reloadAmmo, servicePack, supplyFits, unloadAmmo, unloadMagazineShots, weaponMeleeReach, weaponRangeInput,
   withInventory} from "./equipment.mjs";
 import {canManageAmmo, isAmmunitionDrop, promptAmmunitionDrop} from "./ammunition-manager.mjs";
@@ -96,7 +96,10 @@ Hooks.once("setup", () => {
   Hooks.on("renderApplicationV2", renderEquipment);
   Hooks.on("renderChatMessageHTML", renderAttack);
   Hooks.on("renderChatMessageHTML", renderAmmunitionNote);
-  Hooks.on("swadeBetterEffectsAutomaticFlags", (item, flags) => flags.push(...attachmentFlags(item)));
+  Hooks.on("swadeBetterEffectsAutomaticFlags", (item, flags, options) => {
+    flags.push(...attachmentFlags(item));
+    addWeaponFlags(item, flags, options);
+  });
   game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, copyAttackSource, attackOutcome, attackRollShots, attackSource,
     rollAdjustment, rollAttackDamage, spendStationResources, maneuverDamageModifiers, damageProfiles, damageOptions, weaponDamageFormula, bonusDamageFormula, calculateDamage, damageTargets,
     resolveMessageDamage, damageBreakdown, ammunitionNote, canApplyDamage, applyWounds, canManageAmmo, isAmmunitionSupply,

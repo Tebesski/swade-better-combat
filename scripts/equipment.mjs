@@ -1,5 +1,5 @@
 import {MODULE_ID, attackSkill, combatActionTaken, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
-import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent} from "./attachments.mjs";
+import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent, requiresTwoHands} from "./attachments.mjs";
 import {chassisConfig, chassisExpiry, chassisMod, chassisOperating, chassisPowerUnit} from "./chassis.mjs";
 import {playBurnoutSound, playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
 import {legacyPoweredActions, poweredActionAvailability, poweredRollChanges, selectPoweredActions} from "./powered-actions.mjs";
@@ -94,6 +94,16 @@ export function reachFromFlags(flags) {
   return reach;
 }
 
+const localizedReach = () => globalThis.game?.i18n?.localize("SWADE.Reach");
+
+export function addWeaponFlags(item, flags, {skipWeaponRangeFlag = false} = {}) {
+  if (item?.type !== "weapon") return;
+  if (requiresTwoHands(item)) flags.push("two-handed");
+  if (skipWeaponRangeFlag) return;
+  const reach = parseReach(item.system.range, localizedReach());
+  if (reach !== null) flags.push(reach === 1 ? "reach" : `reach-${reach - 1}`);
+}
+
 export function weaponMeleeReach(item, action = "formula") {
   if (item?.type !== "weapon") return null;
   const scope = "swade-better-effects";
@@ -101,11 +111,11 @@ export function weaponMeleeReach(item, action = "formula") {
   const tags = input => (Array.isArray(input) ? input : String(input ?? "").split(","))
     .map(flag => String(flag).trim().toLowerCase());
   const excluded = tags(stored?.excludedTags);
-  const flags = globalThis.game?.modules?.get(scope)?.api?.getFlags?.(item)
+  const flags = globalThis.game?.modules?.get(scope)?.api?.getFlags?.(item, undefined, {skipWeaponRangeFlag: true})
     ?? tags(stored?.tags).filter(flag => !excluded.includes(flag));
   // Reach is the extension beyond the adjacent space. Legacy Range text
   // remains the fallback, including action-specific and powered ranges.
-  return reachFromFlags(flags) ?? parseReach(weaponRangeInput(item, action, {includeAmmo: false}), globalThis.game?.i18n?.localize("SWADE.Reach"));
+  return reachFromFlags(flags) ?? parseReach(weaponRangeInput(item, action, {includeAmmo: false}), localizedReach());
 }
 
 export function bruteThrowRange(range) {
