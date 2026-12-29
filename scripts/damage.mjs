@@ -161,7 +161,8 @@ async function commitDamage(message, token, values, onApplied) {
     if (!canApplyDamage(actor, context, remaining, status)) return false;
     const wasShaken = actor.statuses.has("shaken");
     const injuries = remaining ? await applyWounds(actor, token, remaining, {gritty: !result.doubleShaken,
-      location: message.flags?.["swade-better-called-shots"]?.shot?.id, source: message.speaker, message, automatic: !!onApplied}) : {};
+      location: message.flags?.["swade-better-called-shots"]?.shot?.id, source: message.speaker, message, automatic: !!onApplied,
+      appliedDamage: damage, damageFlags: context.flags}) : {};
     const shaken = result.shaken && !fullySoaked;
     context.shakenAfterDamage = shaken;
     if (actor.type !== "vehicle" && (fullySoaked || result.shaken) && actor.statuses.has("shaken") !== shaken) {
@@ -174,10 +175,11 @@ async function commitDamage(message, token, values, onApplied) {
       }
     }
     const applied = {wounds: remaining, shaken: !wasShaken && actor.statuses.has("shaken"), ...injuries};
+    context.shakenByDamage = applied.shaken;
     if (onApplied) onApplied({...applied, damage});
     else await markResolved(message, token);
     await spendArmorForDamage(message, token, applied);
-    Hooks.callAll("swadeTakeDamage", actor, context);
+    Hooks.callAll("swadeTakeDamage", actor, context, message);
     await stunAfterDamage(message, token, applied);
     await poweredAfterDamage(message, token, applied);
     return onApplied ? {...applied, damage} : true;

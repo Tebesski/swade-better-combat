@@ -1,7 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {isSelfRange, includeSelfTarget} from "./self-targeting.mjs";
 import {extendTargetingSchemas} from "./targeting-schema.mjs";
-import {MODULE_ID, attackKind, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, attackKind, isAttackWeapon, wrapMethod} from "./shared.mjs";
 import {getActionKey, weaponMeleeReach, weaponRangeInput} from "./equipment.mjs";
 import {isAttachmentToggle} from "./attachments.mjs";
 import {isGearToggle} from "./gear-toggle.mjs";
@@ -39,7 +39,7 @@ function sourceToken(actor) {
 
 function actionRange(item, action, kind) {
   const extra = item?.system?.actions?.additional?.[action];
-  if (item?.type === "weapon") {
+  if (isAttackWeapon(item)) {
     return weaponRangeInput(item, action, {includeAmmo: kind === "ranged"});
   }
   return extra?.range?.trim() || item?.system?.range || "";
@@ -126,11 +126,12 @@ function addRangeField(root, name, value, disabled) {
 
 export function withAdvancedTargeting({actor, item, action = "formula", skill, traitAction = false, skip = false, origin}, execute) {
   if (skip || isAttachmentToggle(action) || isGearToggle(item, action) || !globalThis.canvas?.ready || !actor?.isOwner) return execute();
-  if (item?.type === "weapon" && !String(item.system.range ?? "").trim()) return execute();
+  const weapon = isAttackWeapon(item);
+  if (weapon && !String(item.system.range ?? "").trim()) return execute();
   if (item?.system.actions?.additional?.[action]?.uuid === suppressionMacroUuid) return execute();
   const originToken = origin?.parent === canvas.scene && origin.actor === item?.actor && usable(origin.object)
     ? origin.object : null;
-  const kind = item?.type === "weapon" ? attackKind(item, skill, action) : null;
+  const kind = weapon ? attackKind(item, skill, action) : null;
   const text = actionRange(item, action, kind);
   if (item && action !== "damage" && isSelfRange(text, game.i18n.localize("SWADE.Range.Self"))) {
     const self = boarding(actor)?.crew.object ?? originToken ?? sourceToken(actor);
@@ -143,7 +144,7 @@ export function withAdvancedTargeting({actor, item, action = "formula", skill, t
   const range = reach !== null ? {reach} : kind === "melee" ? null : requestRange(actor, text);
   const rangeText = String(text).trim().toLocaleLowerCase();
   const touch = rangeText === "touch" || rangeText === game.i18n.localize("SWADE.Range.Touch").trim().toLocaleLowerCase();
-  if (!range && !touch && !traitAction && item?.type !== "weapon") return execute();
+  if (!range && !touch && !traitAction && !weapon) return execute();
   const source = originToken ?? sourceToken(actor);
   if (!source) return execute();
   session?.cancel();

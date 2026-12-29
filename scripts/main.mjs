@@ -1,5 +1,6 @@
-import {MODULE_ID, combatActionTaken} from "./shared.mjs";
+import {MODULE_ID, combatActionTaken, isAttackWeapon} from "./shared.mjs";
 import {installAdvancedTargeting, registerAdvancedTargeting, withAdvancedTargeting} from "./advanced-targeting.mjs";
+import {reachDistance} from "./targeting-range.mjs";
 import {installAttacks, attackOutcome, attackRollShots, attackSource, copyAttackSource, damageProfiles, renderAttack, rollAdjustment, rollAttackDamage, spendStationResources, weaponDamageFormula} from "./attacks.mjs";
 import {applyWounds, calculateDamage, canApplyDamage, damageTargets, installDamage, resolveMessageDamage} from "./damage.mjs";
 import {damageBreakdown} from "./damage-breakdown.mjs";
@@ -44,6 +45,7 @@ import {installProneMovement, waitForStanding} from "./combat-positions.mjs";
 import {installBystanders, registerBystanders} from "./bystanders.mjs";
 import {endBerserk, installBerserk} from "./berserk.mjs";
 import {installRecoilTracking} from "./recoil.mjs";
+import {installShields, registerShields} from "./shields.mjs";
 
 Hooks.once("init", () => {
   registerAdvancedTargeting();
@@ -51,6 +53,7 @@ Hooks.once("init", () => {
   registerWeaponSounds();
   registerAutomaticDamage();
   registerAmmunition();
+  registerShields();
   registerAttachmentType();
   registerReactions();
   registerTurnActions();
@@ -66,6 +69,7 @@ Hooks.once("setup", () => {
   }));
   registerManeuvers();
   installAmmunitionInventory();
+  installShields();
   installMagazineInventory();
   installAttachmentPreparation();
   installAttachmentEffectGuards();
@@ -100,7 +104,7 @@ Hooks.once("setup", () => {
     flags.push(...attachmentFlags(item));
     addWeaponFlags(item, flags, options);
   });
-  game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, copyAttackSource, attackOutcome, attackRollShots, attackSource,
+  game.modules.get(MODULE_ID).api = Object.freeze({withAdvancedTargeting, reachDistance, isAttackWeapon, copyAttackSource, attackOutcome, attackRollShots, attackSource,
     rollAdjustment, rollAttackDamage, spendStationResources, maneuverDamageModifiers, damageProfiles, damageOptions, weaponDamageFormula, bonusDamageFormula, calculateDamage, damageTargets,
     resolveMessageDamage, damageBreakdown, ammunitionNote, canApplyDamage, applyWounds, canManageAmmo, isAmmunitionSupply,
     isAmmunitionDrop, promptAmmunitionDrop, isMagazineShotDrop, promptMagazineShotDrop, canUnloadMagazine, unloadMagazineShots,

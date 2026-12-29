@@ -49,6 +49,9 @@
 .better-combat-magazine-fields[hidden] { display: none !important; }
 .better-combat-ammo-sheet-body :is([data-ammo-range], [data-shot-only], [data-not-shot])[hidden] { display: none !important; }
 .better-combat-ammo-sheet-body :is(label, input, select) { min-width: 0; }
+.better-combat-ammo-flags { display: flex; align-items: center; gap: 5px; }
+.better-combat-ammo-flags > input { flex: 1; }
+.better-combat-ammo-flags > button.icon { flex: none; width: var(--input-height); height: var(--input-height); }
 .better-combat-ammo-note-field { display: grid; gap: .2rem; }
 .better-combat-ammo-note-field textarea { width: 100%; }
 .better-combat-ammo-behaviors { display: grid; gap: .55rem; }
@@ -371,7 +374,7 @@
   margin-block: 8px;
   padding-inline: 0;
 }
-.better-combat-native-ammo-field[hidden] { display: none !important; }
+.better-combat-hidden-native-field[hidden] { display: none !important; }
 .better-combat-sfx-fields { display: grid; gap: .5rem; }
 .better-combat-sfx-rule {
   display: grid;

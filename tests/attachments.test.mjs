@@ -30,7 +30,11 @@ test("dropping a compatible attachment requires confirmation and uses an open ma
   };
   globalThis.game = {modules: new Map()};
   try {
-    const {canDropAttachment, promptInstallAttachment} = await import("../scripts/attachment-manager.mjs");
+    const {attachmentWindowUpdate, canDropAttachment, promptInstallAttachment} = await import("../scripts/attachment-manager.mjs");
+    assert.equal(attachmentWindowUpdate({system: {currentShots: 3}, flags: {"swade-better-combat": {equipment: {ammo: {batches: []}}}}}), null);
+    assert.equal(attachmentWindowUpdate({"flags.swade-better-combat.attachmentCinematic.anchors": []}), "pins");
+    assert.equal(attachmentWindowUpdate({flags: {"swade-better-combat": {attachmentCinematic: {alignWeapon: true}}}}), "model");
+    assert.equal(attachmentWindowUpdate({flags: {"swade-better-combat": {"-=attachmentSlots": null}}}), "slots");
     const {actor, create} = inventory();
     actor.uuid = "Actor.demo";
     actor.updateEmbeddedDocuments = async (_type, changes) => {
@@ -60,9 +64,11 @@ test("dropping a compatible attachment requires confirmation and uses an open ma
 test("actor preparation indexes mounted items once and reads current data on the next preparation", () => {
   const {actor, create} = inventory();
   Object.defineProperty(actor.items, "size", {get() { return this.length; }});
-  let reads = 0;
+  let reads = 0, projections = [];
   const initial = Array.from({length: 40}, (_, index) => create("host-" + index, "weapon", {}));
   const scope = create("scope", ATTACHMENT_TYPE, {}, {mountedTo: initial[0].id});
+  create("pack", "gear", {});
+  for (const item of initial) Object.defineProperty(item, "effects", {get() { projections.push(item.id); }});
   for (const item of actor.items) {
     const getFlag = item.getFlag;
     item.getFlag = (scope, key) => { if (key === "mountedTo") reads++; return getFlag(scope, key); };
@@ -76,23 +82,26 @@ test("actor preparation indexes mounted items once and reads current data on the
   globalThis.Hooks = {on: (name, callback) => hooks.set(name, callback)};
   installAttachmentPreparation();
   actor.prepareData();
-  assert.equal(reads, actor.items.length);
+  const count = actor.items.length - 1;
+  assert.equal(reads, count);
+  assert.deepEqual(projections, [initial[0].id]);
   assert.deepEqual(actor.attachments[0], [scope]);
   for (const host of initial) attachedItems(host);
-  assert.equal(reads, actor.items.length);
+  assert.equal(reads, count);
   scope.flags.mountedTo = initial[1].id;
   actor.prepareData();
-  assert.equal(reads, 2 * actor.items.length);
+  assert.equal(reads, 2 * count);
+  assert.deepEqual(projections, [initial[0].id, initial[1].id, initial[0].id]);
   assert.deepEqual(actor.attachments[0], []);
   assert.deepEqual(actor.attachments[1], [scope]);
   hooks.get("updateItem")(initial[0], {flags: {"swade-better-combat": {equipment: {ammo: {}}}}});
   assert.deepEqual(attachedItems(initial[1]), [scope]);
-  assert.equal(reads, 2 * actor.items.length);
+  assert.equal(reads, 2 * count);
   scope.flags.mountedTo = initial[0].id;
   hooks.get("updateItem")(scope, {"flags.swade-better-combat.mountedTo": initial[0].id});
   assert.deepEqual(attachedItems(initial[0]), [scope]);
   assert.deepEqual(attachedItems(initial[1]), []);
-  assert.equal(reads, 3 * actor.items.length);
+  assert.equal(reads, 3 * count);
 });
 
 test("deleting a loaded weapon detaches its surviving attachments", async () => {

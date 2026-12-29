@@ -29,7 +29,9 @@ export function automaticHits(message, attack, effects, resolve) {
     const selected = new Set(suppression?.selected);
     return (suppression?.results ?? []).flatMap((row, shot) => {
       const token = selected.has(row.uuid) && row.outcome === "raise" && resolve(row.uuid);
-      return token?.actor ? [{token, shot, skillShot: shot, raise: false, rollFlags: row.flags}] : [];
+      if (!token?.actor) return [];
+      const rollFlags = row.damageFlags ?? effects?.damageFlagsFromAttack?.({roll: row.flags, actionFlags: ["suppressive-fire"]}, row.uuid) ?? row.flags;
+      return [{token, shot, skillShot: shot, raise: false, rollFlags}];
     });
   }
   if ((message.isCritfail ?? roll?.isCritfail) && !attack.targets?.some(row => row.accidentalHits?.length)) return [];
@@ -42,11 +44,12 @@ export function automaticHits(message, attack, effects, resolve) {
     if (!token?.actor || !Number.isFinite(row.tn)) return [];
     const adjustment = !called && context && context.traitTargetUuid !== row.uuid && effects?.traitAdjustment
       ? effects.traitAdjustment(context, token).value - (context.traitApplied ?? 0) : 0;
+    const hits = hitsFor(row, adjustment);
+    if (!hits.length) return [];
     const range = context?.attackRanges?.find(range => range.uuid === row.uuid)?.flag;
-    const flags = context?.roll;
+    const flags = effects?.damageFlagsFromAttack?.(context, row.uuid) ?? context?.roll;
     const rollFlags = range ? [...(flags ?? []).filter(flag => !/^(?:short|medium|long|extreme)-range$/.test(flag)), range] : flags;
-    return hitsFor(row, adjustment)
-      .map(({shot, skillShot, raise}) => ({token, shot, skillShot, raise, rollFlags, called}));
+    return hits.map(({shot, skillShot, raise}) => ({token, shot, skillShot, raise, rollFlags, called}));
   });
 }
 
@@ -59,7 +62,7 @@ async function automaticRoll(message, item, {token, raise, rollFlags, called}, e
     const location = shots?.locations?.find(entry => entry.id === called.id);
     if (shots && !location) return;
     const name = String(called.name ?? location?.name ?? called.id);
-    effectFlags.push("called-shot", `called-shot-${called.id}`, name, ...location?.flags ?? []);
+    effectFlags.push("called-shot", `called-shot-${called.id}`, name, ...(location?.flags ?? []).filter(flag => !flag.startsWith("damage-")));
     const modifier = location?.damage;
     if (modifier) plan.options.additionalMods.push({label: `Called Shot · ${name.replace(/[\[\]]/g, "")}`, value: modifier});
   }

@@ -1,5 +1,5 @@
 import {mountParent} from "./attachments.mjs";
-import {optionalFlag} from "./shared.mjs";
+import {isAttackWeapon, optionalFlag} from "./shared.mjs";
 
 const naturalWeaponText = /\bnatural weapons?\b/i;
 const naturalWeaponName = /^(?:bite|claws?|fangs?|talons?|horns?|gore)$/i;
@@ -18,14 +18,14 @@ function isHeldWeapon(item) {
 }
 
 export function isArmedForMelee(item) {
-  return item?.type === "weapon" && item.system.isMelee && (isHeldWeapon(item) || isNaturalWeapon(item));
+  return isAttackWeapon(item) && item.system.isMelee && (isHeldWeapon(item) || isNaturalWeapon(item));
 }
 
 export function wieldsTwoMeleeWeapons(actor) {
   const {MAIN_HAND, OFF_HAND} = CONFIG.SWADE.CONST.EQUIP_STATE;
   const hands = new Set();
-  for (const item of actor.itemTypes?.weapon ?? []) {
-    if (isHeldWeapon(item) && item.system.isMelee && !isNaturalWeapon(item)) {
+  for (const item of [...actor.itemTypes?.weapon ?? [], ...actor.itemTypes?.shield ?? []]) {
+    if (isArmedForMelee(item) && !isNaturalWeapon(item)) {
       hands.add((mountParent(item) ?? item).system.equipStatus);
     }
   }

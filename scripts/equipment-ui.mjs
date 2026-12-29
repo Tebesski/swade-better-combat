@@ -10,6 +10,7 @@ import {ammoCapacity, ammoState, canManageCharge, equipmentData, loadedAmmoRange
   usesBetterCombatAmmo} from "./equipment.mjs";
 import {shotgunDefaults, validDamageFormula} from "./range-damage.mjs";
 import {supportsSuppression} from "./suppressive-fire.mjs";
+import {renderShieldFields} from "./shields.mjs";
 
 const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
 
@@ -131,13 +132,35 @@ export function renderEquipment(app, root) {
   if (!properties) return;
   if (!["weapon", "armor", "shield", "gear"].includes(item.type)) return;
   const restoreScroll = preserveSheetScroll(app, root);
+  const editable = app.isEditable && item.isOwner;
+  if (item.type === "shield") renderShieldFields(item, root, editable);
+  if (["weapon", "armor", "shield"].includes(item.type)) {
+    const group = properties.querySelector('[name="system.charges.hasCharges"]')?.closest(".form-group");
+    if (group) {
+      group.classList.add("better-combat-hidden-native-field");
+      group.hidden = true;
+    }
+  }
+  const trackAmmo = usesBetterCombatAmmo(item);
+  if (item.type === "weapon") {
+    const hideNativeAmmo = trackAmmo || !item.system.isRanged;
+    for (const field of ["ammo", "reloadType", "ppReloadCost"]) {
+      const group = properties.querySelector(`[name="system.${field}"]`)?.closest(".form-group");
+      if (hideNativeAmmo && group) {
+        group.classList.add("better-combat-hidden-native-field");
+        group.hidden = true;
+      } else if (group?.classList.contains("better-combat-hidden-native-field")) {
+        group.classList.remove("better-combat-hidden-native-field");
+        group.hidden = false;
+      }
+    }
+  }
   if (properties.querySelector(".better-combat-equipment")) return restoreScroll();
   const panel = document.createElement("fieldset");
   panel.className = "better-combat-equipment";
   const legend = document.createElement("legend");
   legend.textContent = "Better Combat";
   panel.append(legend);
-  const editable = app.isEditable && item.isOwner;
   function button(label, work) {
     const control = document.createElement("button");
     control.type = "button";
@@ -162,7 +185,6 @@ export function renderEquipment(app, root) {
   }
   if (item.type !== "gear") {
     const data = equipmentData(item);
-    const trackAmmo = usesBetterCombatAmmo(item);
     function toggle(key, text) {
       const label = document.createElement("label");
       label.className = "better-combat-toggle";
@@ -233,13 +255,6 @@ export function renderEquipment(app, root) {
         panel.append(label);
       }
       if (trackAmmo) {
-        for (const field of ["ammo", "reloadType", "ppReloadCost"]) {
-          const group = properties.querySelector(`[name="system.${field}"]`)?.closest(".form-group");
-          if (group) {
-            group.classList.add("better-combat-native-ammo-field");
-            group.hidden = true;
-          }
-        }
         const ammo = ammoState(item);
         const current = root.querySelector('[name="system.currentShots"]');
         const capacity = root.querySelector('[name="system.shots"]');

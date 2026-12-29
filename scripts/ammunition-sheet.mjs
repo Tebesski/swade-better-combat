@@ -60,7 +60,20 @@ export function registerAmmunition() {
       const select = this.element.querySelector('[name="system.subtype"]');
       const byRange = this.element.querySelector("[data-ammo-damage-toggle]");
       const name = this.element.querySelector('[name="name"]');
-      const flags = this.element.querySelector('[name="flags.swade-better-combat.supply.ammoFlags"]');
+      const getFlags = () => this.element.querySelector('[name="flags.swade-better-combat.supply.ammoFlags"]');
+      const flags = getFlags();
+      if (this.isEditable) {
+        const effects = game.modules.get("swade-better-effects")?.api;
+        if (effects?.pickDamageType && !flags.parentElement.querySelector(".fa-droplet")) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "icon fa-solid fa-droplet";
+          button.title = button.ariaLabel = game.i18n.localize("SBE.DamageTypes.Pick");
+          button.addEventListener("click", () => effects.pickDamageType(getFlags(), {sheet: this}).catch(report));
+          flags.after(button);
+        }
+        game.modules.get("swade-grid-inventory")?.api?.bindSoundFlagPicker?.(getFlags, {sheet: this});
+      }
       let nameFlag = ammunitionNameFlag(name.value);
       name.addEventListener("input", () => {
         const custom = parseAmmunitionFlags(flags.value).filter(flag => flag !== nameFlag);

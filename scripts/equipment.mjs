@@ -1,4 +1,4 @@
-import {MODULE_ID, attackSkill, combatActionTaken, hasCombatEdge, report, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, attackSkill, combatActionTaken, hasCombatEdge, isAttackWeapon, report, wrapMethod} from "./shared.mjs";
 import {addChassisSkillModifiers, applyAttachments, attachedItems, chassisCarryMultiplier, mountParent, requiresTwoHands} from "./attachments.mjs";
 import {chassisConfig, chassisExpiry, chassisMod, chassisOperating, chassisPowerUnit} from "./chassis.mjs";
 import {playBurnoutSound, playPoweredSounds, playWeaponSound} from "./weapon-sfx.mjs";
@@ -97,7 +97,7 @@ export function reachFromFlags(flags) {
 const localizedReach = () => globalThis.game?.i18n?.localize("SWADE.Reach");
 
 export function addWeaponFlags(item, flags, {skipWeaponRangeFlag = false} = {}) {
-  if (item?.type !== "weapon") return;
+  if (!isAttackWeapon(item)) return;
   if (requiresTwoHands(item)) flags.push("two-handed");
   if (skipWeaponRangeFlag) return;
   const reach = parseReach(item.system.range, localizedReach());
@@ -105,7 +105,7 @@ export function addWeaponFlags(item, flags, {skipWeaponRangeFlag = false} = {}) 
 }
 
 export function weaponMeleeReach(item, action = "formula") {
-  if (item?.type !== "weapon") return null;
+  if (!isAttackWeapon(item)) return null;
   const scope = "swade-better-effects";
   const stored = item.flags?.[scope];
   const tags = input => (Array.isArray(input) ? input : String(input ?? "").split(","))
@@ -324,6 +324,21 @@ export function ammunitionNameFlag(name) {
     .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
 }
 
+function matchesAmmoWildcard(flag, parts) {
+  // Consume literal parts in order without backtracking through multiple wildcards.
+  const start = parts[0], end = parts.at(-1);
+  const boundary = flag.length - end.length;
+  let offset = start.length;
+  if (offset > boundary || !flag.startsWith(start) || !flag.endsWith(end)) return false;
+  for (let i = 1; i < parts.length - 1; i++) {
+    const part = parts[i];
+    const index = flag.indexOf(part, offset);
+    if (index < 0 || index + part.length > boundary) return false;
+    offset = index + part.length;
+  }
+  return true;
+}
+
 function supplyCompatibility(item, kind) {
   const data = equipmentData(item);
   const entries = kind === "pack" ? data.packs : data.ammunition;
@@ -331,12 +346,11 @@ function supplyCompatibility(item, kind) {
   const flags = kind === "ammo" ? parseAmmunitionFlags(magazineNames(data.acceptedAmmoFlags)) : [];
   if (!codes && !flags.length) return null;
   const exact = new Set(flags.filter(flag => !flag.includes("*")));
-  const wildcards = flags.filter(flag => flag.includes("*")).map(flag => new RegExp(`^${flag.split(/\*+/)
-    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
+  const wildcards = flags.filter(flag => flag.includes("*")).map(flag => flag.split(/\*+/));
   return {codes, matchesFlags: flags.length ? (name, supply) => {
     const candidates = [ammunitionNameFlag(name), name?.trim().toLowerCase(),
       ...parseAmmunitionFlags(supply.ammoFlags), ...parseAmmunitionFlags(supply.flags)];
-    return candidates.some(flag => flag && (exact.has(flag) || wildcards.some(pattern => pattern.test(flag))));
+    return candidates.some(flag => flag && (exact.has(flag) || wildcards.some(pattern => matchesAmmoWildcard(flag, pattern))));
   } : null};
 }
 
@@ -473,7 +487,7 @@ export function canUse(item, action, {rounds = 0, notify = true, event = "action
   else if (power.actionCost && (!item.actor || !item.isOwner)) reason = "Only the item’s owner can spend charges on this action.";
   else if (!power.allowed) reason = power.suspended ? `${item.name} needs Automatic charge use enabled for this action.`
     : `${item.name} needs a charged power pack for this action.`;
-  else if (usesBetterCombatAmmo(item) && !hasAttackAmmo(item, rounds)) reason = `${item.name} needs ${rounds} loaded round(s).`;
+  else if (rounds > 0 && usesBetterCombatAmmo(item) && !hasAttackAmmo(item, rounds)) reason = `${item.name} needs ${rounds} loaded round(s).`;
   if (reason && notify) ui.notifications.warn(reason);
   return !reason;
 }

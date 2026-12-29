@@ -6,6 +6,7 @@ export {attachmentEffectName, attachmentEffectSource};
 const sourceKey = "attachmentEffectSource";
 const projected = new WeakMap();
 const projectedCopies = new WeakMap();
+const projectedIds = new WeakMap();
 const betterEffects = "swade-better-effects";
 const convertsLightUnits = effect => attachmentEffectSource(effect)?.distanceUnit === "ft"
   && (projectedCopies.has(effect) || !!effect.flags?.[MODULE_ID]?.gearToggleEffect);
@@ -46,12 +47,17 @@ export async function droppedAttachmentEffects(data, attachment) {
   });
 }
 
-function projectedId(attachmentId, effectId) {
+function projectedId(attachment, effect) {
+  const key = `${attachment.id}:${effect.id}`;
+  const cached = projectedIds.get(effect);
+  if (cached?.key === key) return cached.id;
   // Include both IDs so multiple copies of the same attachment remain distinct.
   let hash = 14695981039346656037n;
-  for (const char of `${attachmentId}:${effectId}`)
+  for (const char of key)
     hash = BigInt.asUintN(64, (hash ^ BigInt(char.charCodeAt(0))) * 1099511628211n);
-  return `bcf${hash.toString(36).padStart(13, "0")}`;
+  const id = `bcf${hash.toString(36).padStart(13, "0")}`;
+  projectedIds.set(effect, {key, id});
+  return id;
 }
 
 function resolveAttachmentSkill(data, actor) {
@@ -75,7 +81,7 @@ export function projectAttachmentEffects(host, attachments) {
   const current = new Map();
   const equal = globalThis.foundry?.utils?.equals;
   for (const attachment of attachments) for (const effect of attachmentEffects(attachment)) {
-    const id = projectedId(attachment.id, effect.id);
+    const id = projectedId(attachment, effect);
     const prior = old?.get(id);
     const present = effects.get(id);
     if (present && present !== prior?.copy) continue;

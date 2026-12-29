@@ -85,8 +85,9 @@ test("laser sights follow the acting weapon, switched-on gear, or equipped armor
   assert.equal(activeLaser(actor, weapon), null);
 });
 
-test("static beams reuse the painted frame until length, resolution or visor tint changes", t => {
-  const keys = ["document", "window", "canvas", "game", "CONFIG", "PIXI", "requestAnimationFrame", "cancelAnimationFrame"];
+test("static beams schedule only on changes and share keepalives without reading layout", t => {
+  const keys = ["document", "window", "canvas", "game", "CONFIG", "PIXI", "Hooks", "performance",
+    "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"];
   const previous = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
   t.after(() => Object.assign(globalThis, previous));
   const matrix = {a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0};
@@ -96,13 +97,18 @@ test("static beams reuse the painted frame until length, resolution or visor tin
   let overlays = 0;
   const board = {after() { overlays++; }, getBoundingClientRect() { reads.bounds++; return {x: 0, y: 0, width: 300, height: 200}; }};
   const callbacks = new Map();
-  let frameId = 0;
+  const timers = new Map(), hooks = new Map(), windowEvents = new Map();
+  let sequence = 0, clock = 0;
   Object.assign(globalThis, {
     document: {createElement: () => ({dataset: {}, style: {set transform(_value) { reads.transform++; }},
       setAttribute() {}, getContext: () => ctx, remove() {}})},
-    window: {devicePixelRatio: 1},
-    requestAnimationFrame(callback) { callbacks.set(++frameId, callback); return frameId; },
+    window: {devicePixelRatio: 1, addEventListener: (key, callback) => windowEvents.set(key, callback)},
+    Hooks: {once() {}, on: (key, callback) => hooks.set(key, callback)},
+    performance: {now: () => clock},
+    requestAnimationFrame(callback) { callbacks.set(++sequence, callback); return sequence; },
     cancelAnimationFrame(id) { callbacks.delete(id); },
+    setTimeout(callback, delay) { timers.set(++sequence, {callback, due: clock + delay}); return sequence; },
+    clearTimeout(id) { timers.delete(id); },
     canvas: {stage: {worldTransform: matrix}, tokens: {placeables: []},
       clientCoordinatesFromCanvas(point) { reads.project++; return {x: point.x * matrix.a + matrix.tx, y: point.y}; },
       canvasCoordinatesFromClient(point) { reads.unproject++; return {x: (point.x - matrix.tx) / matrix.a, y: point.y}; }},
@@ -114,6 +120,7 @@ test("static beams reuse the painted frame until length, resolution or visor tin
       contains(x, y) { return x >= this.x && x <= this.x + this.width && y >= this.y && y <= this.y + this.height; }
     }}
   });
+  installTargetingLaserSync();
   const gear = {type: "gear", system: {quantity: 1}, getFlag: (_scope, key) => ({
     gearToggle: {enabled: true, laser: {enabled: true, color: "#ff0000"}}, gearToggleState: {id: "on"}
   })[key]};
@@ -124,6 +131,8 @@ test("static beams reuse the painted frame until length, resolution or visor tin
   inactive.point(pointer);
   assert.equal(overlays, 0);
   const draw = now => {
+    clock = now;
+    for (const [id, {callback, due}] of [...timers]) if (due <= now && timers.delete(id)) callback();
     const active = [...callbacks.values()];
     callbacks.clear();
     for (const callback of active) callback(now);
@@ -131,21 +140,27 @@ test("static beams reuse the painted frame until length, resolution or visor tin
   for (const beam of beams) beam.point(pointer);
   assert.equal(overlays, 2);
   for (let index = 0; index < 60; index++) draw(40 * index);
-  assert.deepEqual(reads, {bounds: 60, project: 4, unproject: 2, transform: 2, paint: 2, sent: 4});
+  assert.deepEqual(reads, {bounds: 1, project: 4, unproject: 2, transform: 2, paint: 2, sent: 4});
+  assert.equal(callbacks.size, 0);
   matrix.tx = 10;
+  hooks.get("canvasPan")();
   draw(2400);
-  assert.deepEqual(reads, {bounds: 61, project: 8, unproject: 4, transform: 4, paint: 4, sent: 6});
+  assert.deepEqual(reads, {bounds: 2, project: 8, unproject: 4, transform: 4, paint: 4, sent: 6});
+  beams[0].point({clientX: 190, clientY: 20});
   draw(2440);
   draw(2480);
-  assert.equal(reads.paint, 4);
+  assert.equal(reads.paint, 5);
+  assert.equal(reads.sent, 7); // The final pointer update is sent even if it stops within the send interval.
   window.devicePixelRatio = 2;
+  windowEvents.get("resize")();
   draw(2520);
-  assert.equal(reads.paint, 6);
+  assert.equal(reads.paint, 7);
   tint = "green";
+  hooks.get("initializeVisionMode")();
   draw(2560);
-  assert.equal(reads.paint, 8);
-  assert.equal(reads.transform, 4);
+  assert.equal(reads.paint, 9);
   for (const beam of beams) beam.destroy();
   inactive.destroy();
   assert.equal(callbacks.size, 0);
+  assert.equal(timers.size, 0);
 });

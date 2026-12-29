@@ -6,7 +6,13 @@ const height = 18;
 const visorColors = {green: "#70ff9a", blue: "#68baff"};
 const channel = `module.${MODULE_ID}`;
 const boardViewports = new WeakMap();
+const visibleBeams = new Set();
+const frameInterval = 1000 / 30;
 let geometryVersion = 0;
+
+function redrawBeams() {
+  for (const request of visibleBeams) request();
+}
 
 export function laserColor(value) {
   return typeof value === "string" && /^#[\da-f]{6}$/i.test(value) ? value.toLowerCase() : "#ff3949";
@@ -203,12 +209,20 @@ function laserDisplay(source, board, getState, remoteUser) {
   if (!ctx) return null;
   board.after(overlay);
   const collision = createLaserCollision(source);
-  let frame, lastFrame = -Infinity;
+  let frame, deferred, lastFrame = -Infinity;
   let previousViewport, previousCollision, layout, paintedBeam, glow;
 
+  function request() {
+    if (frame === undefined && deferred === undefined) frame = requestAnimationFrame(update);
+  }
+
   function update(now) {
-    frame = requestAnimationFrame(update);
-    if (now - lastFrame < 1000 / 30) return;
+    frame = undefined;
+    const remaining = frameInterval - (now - lastFrame);
+    if (remaining > 0) {
+      deferred = setTimeout(() => { deferred = undefined; request(); }, remaining);
+      return;
+    }
     lastFrame = now;
     if (remoteUser && (source.destroyed || !source.visible || source.document.hidden || !source.renderable)) {
       if (!overlay.hidden) overlay.hidden = true;
@@ -250,28 +264,53 @@ function laserDisplay(source, board, getState, remoteUser) {
     paintBeam(ctx, length, beamColor, enhanced, impact, glow.gradient);
   }
 
+  function hide() {
+    visibleBeams.delete(request);
+    cancelAnimationFrame(frame);
+    clearTimeout(deferred);
+    frame = deferred = undefined;
+    lastFrame = -Infinity;
+    overlay.hidden = true;
+  }
   return {
-    show() { if (frame === undefined) frame = requestAnimationFrame(update); },
-    hide() {
-      cancelAnimationFrame(frame);
-      frame = undefined;
-      overlay.hidden = true;
-    },
-    destroy() { cancelAnimationFrame(frame); overlay.remove(); }
+    show() { visibleBeams.add(request); request(); },
+    hide,
+    destroy() { hide(); overlay.remove(); }
   };
 }
 
 export function createTargetingLaser(source, item, board) {
   const address = {kind: "targetingLaser", sceneId: source.document.parent.id, tokenId: source.id, userId: game.user.id};
   let active = activeLaser(source.actor, item);
-  let pointer, lastSent, sentAt = -Infinity;
+  let pointer, lastSent, sentAt = -Infinity, sendTimer, sendDue = Infinity;
   let previousPointer, previousViewport, previousColor, state;
   let display;
   function stopSharing() {
+    clearTimeout(sendTimer);
+    sendTimer = undefined;
+    sendDue = Infinity;
     if (!lastSent) return;
     game.socket?.emit(channel, address);
     lastSent = null;
     sentAt = -Infinity;
+  }
+  function share(now) {
+    if (!game.socket || !state || source.destroyed || source.document.hidden) return stopSharing();
+    const changed = state.color !== lastSent?.color || state.point.x !== lastSent?.point.x || state.point.y !== lastSent?.point.y;
+    let due = sentAt + (changed ? 70 : 1500);
+    if (due <= now) {
+      game.socket.emit(channel, {...address, ...state});
+      lastSent = state;
+      sentAt = now;
+      due = now + 1500;
+    }
+    if (sendTimer !== undefined && sendDue === due) return;
+    clearTimeout(sendTimer);
+    sendDue = due;
+    sendTimer = setTimeout(() => {
+      sendTimer = undefined;
+      share(performance.now());
+    }, due - now);
   }
   function getState(now, viewport) {
     if (source.destroyed) { stopSharing(); return null; }
@@ -283,13 +322,7 @@ export function createTargetingLaser(source, item, board) {
       previousViewport = viewport;
       previousColor = active.color;
     }
-    if (source.document.hidden) stopSharing();
-    else if (now - sentAt >= 1500 || now - sentAt >= 70 && (state.color !== lastSent?.color
-      || state.point.x !== lastSent?.point.x || state.point.y !== lastSent?.point.y)) {
-      game.socket?.emit(channel, {...address, ...state});
-      lastSent = state;
-      sentAt = now;
-    }
+    share(now);
     return state;
   }
 
@@ -304,8 +337,8 @@ export function createTargetingLaser(source, item, board) {
   }
   return {
     point(event) {
-      if (!event) pointer = null;
-      else if (event.clientX !== pointer?.x || event.clientY !== pointer?.y) pointer = {x: event.clientX, y: event.clientY};
+      if (!event && !pointer || event && event.clientX === pointer?.x && event.clientY === pointer?.y) return;
+      pointer = event ? {x: event.clientX, y: event.clientY} : null;
       sync();
     },
     refresh() { active = source.actor && activeLaser(source.actor, item); sync(); },
@@ -314,11 +347,14 @@ export function createTargetingLaser(source, item, board) {
 }
 
 export function installTargetingLaserSync() {
-  const invalidate = () => { geometryVersion++; };
+  const invalidate = () => { geometryVersion++; redrawBeams(); };
   for (const hook of ["sightRefresh", "drawToken", "deleteToken", "drawWall", "refreshWall", "deleteWall", "canvasReady"]) Hooks.on(hook, invalidate);
   Hooks.on("refreshToken", (_token, flags) => {
     if (flags.refreshPosition || flags.refreshShape || flags.refreshVisibility || flags.refreshElevation) invalidate();
   });
+  for (const hook of ["canvasPan", "initializeVisionMode", "swadeBetterEffectsSensePreview"]) Hooks.on(hook, redrawBeams);
+  Hooks.on("updateToken", (_token, changes) => { if (changes.flags) redrawBeams(); });
+  globalThis.window?.addEventListener?.("resize", redrawBeams);
   const remote = new Map();
   function clear(userId) {
     const current = remote.get(userId);
@@ -348,8 +384,11 @@ export function installTargetingLaserSync() {
       if (!current.display) return;
       remote.set(userId, current);
     }
-    current.state = {point, color: laserColor(message.color)};
-    current.display.show();
+    const color = laserColor(message.color);
+    if (current.state?.point.x !== point.x || current.state.point.y !== point.y || current.state.color !== color) {
+      current.state = {point, color};
+      current.display.show();
+    }
     clearTimeout(current.timeout);
     current.timeout = setTimeout(() => clear(userId), 4500);
   }));

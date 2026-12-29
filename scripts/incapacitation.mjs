@@ -1,5 +1,5 @@
 import {automaticVigor, expireInjuries, installInjuryRules, injuryDuration, rollInjury} from "./injuries.mjs";
-import {MODULE_ID, report, wrapMethod} from "./shared.mjs";
+import {MODULE_ID, optionalFlag, report, wrapMethod} from "./shared.mjs";
 import {mountParent} from "./attachments.mjs";
 import {stunEffect} from "./stun-charge-rules.mjs";
 
@@ -97,13 +97,34 @@ function syncCombatants(actor) {
   return markCombatants(actor, !!status(actor, INCAPACITATED)?.active || !!(defeat && !removableDefeat(defeat)));
 }
 
-async function markDefeated(actor, fatal = false) {
+// A bleeding effect is visible on the actor sheet. Keep private damage details
+// on the originating private chat card, including when bleeding lasts for rounds.
+async function deathOriginReference(origin) {
+  if (!origin || !origin.blind && !origin.whisper?.length) return origin;
+  const reference = {messageId: origin.messageId, target: origin.target, privateRoll: true};
+  const message = game.messages.get(origin.messageId);
+  if (message?.isOwner && (message.blind || message.whisper?.length)) {
+    const id = foundry.utils.randomID();
+    try {
+      await message.setFlag(MODULE_ID, "deathOrigins." + id, origin);
+      reference.record = id;
+    } catch (error) { console.warn(MODULE_ID + " | Recording private damage origin", error); }
+  }
+  return reference;
+}
+
+async function markDefeated(actor, fatal = false, origin) {
   const existing = status(actor, defeatedId());
   if (existing) {
     const changes = {};
     if (existing.disabled) changes.disabled = false;
     if (fatal && !existing.flags?.[MODULE_ID]?.fatal) changes[flag("fatal")] = true;
-    if (Object.keys(changes).length) await existing.update(changes);
+    if (Object.keys(changes).length) await existing.update(changes, origin ? {betterCombatDeath: origin} : {});
+  } else if (fatal && origin) {
+    const data = (await CONFIG.ActiveEffect.documentClass.fromStatusEffect(defeatedId(), {parent: actor})).toObject();
+    foundry.utils.setProperty(data, "flags.core.overlay", true);
+    data.flags[MODULE_ID] = {incapacityDefeat: true, fatal: true};
+    await actor.createEmbeddedDocuments("ActiveEffect", [data], {keepId: true, betterCombatDeath: origin});
   } else {
     const data = foundry.utils.deepClone(definition(defeatedId()));
     data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {incapacityDefeat: true, fatal}});
@@ -213,26 +234,26 @@ async function offerDeathrattle(actor, {attacker, weapons}) {
   }
 }
 
-async function startBleeding(actor, damageApplicationId) {
+async function startBleeding(actor, damageApplicationId, origin) {
   const existing = status(actor, BLEEDING);
   if (existing?.active) return;
   const combat = game.combat;
   const index = combat?.turns.findIndex(entry => entry.actor?.uuid === actor.uuid) ?? -1;
   const bleedingStart = combat?.started && index >= 0 ? {combatId: combat.id, round: combat.round + Number(index <= combat.turn)} : null;
   if (existing) {
-    const update = {disabled: false, [flag("bleedingStart")]: bleedingStart, [flag("lastBleedingRoll")]: null};
+    const update = {disabled: false, [flag("bleedingStart")]: bleedingStart, [flag("lastBleedingRoll")]: null, [flag("bleedingSource")]: origin ?? null};
     if (damageApplicationId) {
       const prior = existing._source.flags?.[MODULE_ID];
       update[flag("damageApplicationId")] = damageApplicationId;
       update[flag("damageBleedingBefore")] = {disabled: existing._source.disabled,
-        bleedingStart: prior?.bleedingStart ?? null, lastBleedingRoll: prior?.lastBleedingRoll ?? null,
+        bleedingStart: prior?.bleedingStart ?? null, lastBleedingRoll: prior?.lastBleedingRoll ?? null, bleedingSource: prior?.bleedingSource ?? null,
         damageApplicationId: prior?.damageApplicationId ?? null};
     }
     await existing.update(update);
     return;
   }
   const data = foundry.utils.deepClone(definition(BLEEDING));
-  data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {bleedingStart}});
+  data.flags = foundry.utils.mergeObject(data.flags ?? {}, {[MODULE_ID]: {bleedingStart, bleedingSource: origin ?? null}});
   if (damageApplicationId) data.flags[MODULE_ID].damageApplicationId = damageApplicationId;
   await actor.toggleActiveEffect(data, {active: true});
 }
@@ -254,9 +275,9 @@ export function incapacitate(actor, location, target, source, damage) {
     const protectedFromDeath = deathProtected(actor);
     const duration = injuryDuration(roll, protectedFromDeath);
     const attempt = duration === "fatal" ? await cheatDeath(actor) : null;
-    if (duration === "fatal" && !attempt?.survives) await markDefeated(actor, true);
+    if (duration === "fatal" && !attempt?.survives) await markDefeated(actor, true, await deathOriginReference(damage?.origin));
     const startsBleeding = duration === "permanent" && !protectedFromDeath;
-    if (startsBleeding) await startBleeding(actor, damageApplicationId);
+    if (startsBleeding) await startBleeding(actor, damageApplicationId, await deathOriginReference(damage?.origin));
     const preventInjury = enabled(recovery(actor).preventInjury);
     const key = {fatal: "Dies", permanent: startsBleeding ? "PermanentInjury" : "PermanentInjuryHND",
       healed: "TemporaryInjury", day: "ShortInjury"}[duration];
@@ -278,12 +299,17 @@ export function waitForIncapacitation(actor) {
   return transitions.get(actor.uuid)?.catch(report);
 }
 
-export async function applyWounds(actor, token, incoming, {gritty = false, location, source, message, automatic = false, damageApplicationId} = {}) {
+export async function applyWounds(actor, token, incoming, {
+  gritty = false, location, source, message, automatic = false, damageApplicationId, appliedDamage, damageFlags, damageTargetFlags
+} = {}) {
   return queue(woundWrites, actor, async () => {
     const {value, max} = actor.system.wounds;
     const result = woundApplication(value, max, incoming);
-    const context = message?.flags?.["swade-better-effects"]?.context;
-    const sfx = message && {messageId: message.id, targetUuid: token?.uuid, rollFlags: context?.roll};
+    const context = optionalFlag(message, "swade-better-effects", "context");
+    const sfx = message && {messageId: message.id, targetUuid: token?.uuid,
+      sourceUuid: context?.tokenUuid, itemUuid: context?.itemUuid,
+      rollFlags: damageFlags ?? context?.roll, targetFlags: damageTargetFlags,
+      rollContext: context && {actorUuid: context.actorUuid, itemUuid: context.itemUuid, attacker: context.attacker, item: context.item}};
     if (result.value !== value) {
       const updated = await actor.update({"system.wounds.value": result.value}, sfx && {betterCombatSfx: sfx});
       if (!updated || actor.system.wounds.value !== result.value)
@@ -292,13 +318,17 @@ export async function applyWounds(actor, token, incoming, {gritty = false, locat
     const woundsAdded = actor.system.wounds.value - value;
     let incapacitated = false;
     if (result.overflow) {
+      const origin = message && {messageId: message.id, target: token?.uuid, sourceToken: context?.tokenUuid,
+        sourceActor: context?.actorUuid, damage: appliedDamage ?? message.significantRoll?.total, flags: damageFlags ?? context?.roll ?? [],
+        location: location ?? context?.calledShotId, whisper: Array.from(message.whisper ?? []), blind: !!message.blind,
+        chain: message.flags?.["swade-better-called-shots"]?.reactionChain ?? []};
       const committed = Promise.withResolvers();
       const onIncapacitated = changed => {
         incapacitated = changed;
         if (changed && !woundsAdded) Hooks.callAll("swadeBetterCombatWoundOverflow", actor, sfx);
         committed.resolve();
       };
-      const transition = creature(actor) ? incapacitate(actor, location, token, source, {automatic, sfx, onIncapacitated, damageApplicationId})
+      const transition = creature(actor) ? incapacitate(actor, location, token, source, {automatic, sfx, onIncapacitated, damageApplicationId, origin})
         : applyIncapacitated(actor).then(() => onIncapacitated(true));
       if (transition) {
         const recovery = transition.catch(error => {
@@ -327,7 +357,7 @@ function bleed(actor, combat, round) {
     await effect.update({[flag("lastBleedingRoll")]: {combatId: combat.id, round}});
     const result = deathProtected(actor) ? "stabilized" : bleedingOutcome(roll);
     const attempt = result === "death" ? await cheatDeath(actor) : null;
-    if (result === "death" && !attempt?.survives) await markDefeated(actor, true);
+    if (result === "death" && !attempt?.survives) await markDefeated(actor, true, flags?.bleedingSource);
     if (result !== "bleeding") await effect.delete();
     const resultLabel = {death: "Fail", bleeding: "Success", stabilized: "Raise"}[result];
     const summary = `${actor.name} · ${text(`SWADE.EffectCallbacks.BleedingOut.${resultLabel}`)}`;

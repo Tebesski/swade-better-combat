@@ -16,6 +16,16 @@ test("a refused Wound update stops damage processing before Incapacitation", asy
   assert.equal(actor.system.wounds.value, 2);
 });
 
+test("standalone damage applies Wounds without reading disabled Better Effects flags", async t => {
+  const game = globalThis.game;
+  t.after(() => { globalThis.game = game; });
+  globalThis.game = {getPackageScopes: () => ["swade", "swade-better-combat"]};
+  const actor = {uuid: "Actor.standalone", system: {wounds: {value: 0, max: 3}},
+    async update(changes) { this.system.wounds.value = changes["system.wounds.value"]; return this; }};
+  const message = {id: "message", flags: {}, getFlag: () => assert.fail("Disabled scope must not be queried")};
+  assert.equal((await applyWounds(actor, {uuid: "target"}, 1, {message})).woundsAdded, 1);
+});
+
 test("removing multiple Incapacitated effects clears automatic Defeated once and preserves fatal defeat", async t => {
   const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game, Hooks: globalThis.Hooks, ui: globalThis.ui};
   t.after(() => Object.assign(globalThis, previous));
@@ -91,11 +101,18 @@ test("automatic overflow commits the status and fires its cue while recovery wor
   globalThis.Hooks = {callAll: (...args) => sounds.push(args)};
   globalThis.game = {modules: new Map([["swade-grid-inventory", {active: true, api: {storeHeldItems: () => drop.promise}}]])};
   const token = {uuid: "token-extra"};
-  const message = {id: "attack", flags: {"swade-better-effects": {context: {roll: ["damage"]}}}};
+  const context = {roll: ["damage"], actorUuid: "Actor.source", tokenUuid: "token-source",
+    itemUuid: "Actor.source.Item.weapon", attacker: ["size0"], item: ["weapon"]};
+  const message = {id: "attack", flags: {"swade-better-effects": {context}}};
   try {
-    assert.deepEqual(await applyWounds(actor, token, 1, {automatic: true, message}), {woundsAdded: 0, incapacitated: true});
+    assert.deepEqual(await applyWounds(actor, token, 1, {automatic: true, message,
+      damageFlags: ["damage", "fire"], damageTargetFlags: ["shield"]}), {woundsAdded: 0, incapacitated: true});
     assert.deepEqual(writes, [["incapacitated", "dead", "shaken", "prone"]]);
-    assert.deepEqual(sounds, [["swadeBetterCombatWoundOverflow", actor, {messageId: "attack", targetUuid: "token-extra", rollFlags: ["damage"]}]]);
+    assert.deepEqual(sounds, [["swadeBetterCombatWoundOverflow", actor, {
+      messageId: "attack", targetUuid: "token-extra", sourceUuid: "token-source", itemUuid: context.itemUuid,
+      rollFlags: ["damage", "fire"], targetFlags: ["shield"],
+      rollContext: {actorUuid: context.actorUuid, itemUuid: context.itemUuid, attacker: context.attacker, item: context.item}
+    }]]);
   } finally { drop.resolve([]); }
 });
 

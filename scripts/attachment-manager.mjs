@@ -10,7 +10,7 @@ const mounted = `flags.${MODULE_ID}.mountedTo`;
 const position = `flags.${MODULE_ID}.mountSlot`;
 const readyAt = `flags.${MODULE_ID}.mountReadyAt`;
 const cinematicFlag = `flags.${MODULE_ID}.attachmentCinematic`;
-const m4Model = `modules/${MODULE_ID}/assets/models/m4a1.glb`;
+const m4Model = `modules/${MODULE_ID}/assets/models/M4A1.glb`;
 const m4Anchors = [
   {type: "scope", index: 0, point: [-0.12, 0.113, 0.018], label: [0.25, 0.14]},
   {type: "muzzle", index: 0, point: [0.49, 0.075, 0.009], label: [0.78, 0.79]}
@@ -31,16 +31,33 @@ function countSlots(items) {
 function cinematicSettings(weapon) {
   const config = weapon.getFlag(MODULE_ID, "attachmentCinematic") ?? {};
   const preset = weapon.type === "weapon" && /^(?:colt )?m4(?:a1)?(?: carbine)?$/i.test(weapon.name.trim());
-  const path = config.path || (preset ? m4Model : "");
+  const path = config.path === m4Model.toLowerCase() ? m4Model : config.path || (preset ? m4Model : "");
   const anchors = Array.isArray(config.anchors) && config.anchors.length ? config.anchors : path === m4Model ? m4Anchors : [];
   return {path, preset: path === m4Model, anchors, enabled: !!path && (config.enabled ?? true),
     autoPins: config.autoPins === true, alignWeapon: config.alignWeapon === true};
 }
 
-function onlyCinematicPins(changes) {
-  const paths = Object.keys(foundry.utils.flattenObject(changes ?? {}))
-    .filter(path => path !== "_id" && !path.startsWith("_stats."));
-  return paths.length > 0 && paths.every(path => path === `${cinematicFlag}.anchors` || path.startsWith(`${cinematicFlag}.anchors.`));
+export function attachmentWindowUpdate(changes) {
+  const moduleFlags = `flags.${MODULE_ID}`;
+  const paths = Object.keys(changes ?? {}).filter(path => path !== "flags");
+  for (const key of Object.keys(changes?.flags ?? {})) {
+    if (key !== MODULE_ID) paths.push(`flags.${key}`);
+    else for (const [flag, value] of Object.entries(changes.flags[key] ?? {})) {
+      const path = `${moduleFlags}.${flag}`;
+      if (path === cinematicFlag && value && Object.keys(value).length)
+        paths.push(...Object.keys(value).map(key => `${path}.${key}`));
+      else paths.push(path);
+    }
+  }
+  const matches = (path, key) => path === key || path.startsWith(key + ".");
+  if (paths.some(path => path === moduleFlags || path === `flags.-=${MODULE_ID}`
+    || path === `${moduleFlags}.-=attachmentCinematic`
+    || matches(path, cinematicFlag) && !matches(path, `${cinematicFlag}.anchors`))) return "model";
+  const refresh = ["attachmentSlots", "chassis", "mountedTo"].flatMap(key =>
+    [`${moduleFlags}.${key}`, `${moduleFlags}.-=${key}`]);
+  if (paths.some(path => path === "name" || matches(path, "ownership") || refresh.some(key => matches(path, key)))) return "slots";
+  if (paths.some(path => matches(path, `${cinematicFlag}.anchors`))) return "pins";
+  return null;
 }
 
 function modelUrl(path) {
@@ -159,9 +176,14 @@ class AttachmentManager extends HandlebarsApplicationMixin(ApplicationV2) {
     this.hooks = ["createItem", "updateItem", "deleteItem"].map(hook => [hook, Hooks.on(hook, (item, changes, _options, userId) => {
       const weapon = this.weapon;
       if (item === weapon && hook === "deleteItem") return void this.close().catch(report);
-      if (item === weapon && hook === "updateItem" && onlyCinematicPins(changes)) {
-        if (userId !== game.user.id) this.modelViewer?.syncAnchors(cinematicSettings(weapon).anchors);
-        return;
+      if (item === weapon && hook === "updateItem") {
+        const update = attachmentWindowUpdate(changes);
+        if (!update) return;
+        if (update === "pins") {
+          if (userId !== game.user.id) this.modelViewer?.syncAnchors(cinematicSettings(weapon).anchors);
+          return;
+        }
+        if (update === "model") this.modelChanged = true;
       }
       if (item !== weapon && (item.actor !== weapon.actor ||
         !this.installedIds.has(item.id) && item.getFlag(MODULE_ID, "mountedTo") !== weapon.id)) return;
@@ -172,7 +194,9 @@ class AttachmentManager extends HandlebarsApplicationMixin(ApplicationV2) {
         const focus = this.element.ownerDocument.activeElement;
         if (this.element.contains(focus) && focus.matches('[data-action="pick"]')) this.focusSlot = this.readSlot(focus);
         const settings = cinematicSettings(weapon);
-        if (this.modelViewer?.model && settings.enabled && settings.path === this.modelPath)
+        const modelChanged = this.modelChanged;
+        this.modelChanged = false;
+        if (!modelChanged && this.modelViewer?.model && settings.enabled && settings.path === this.modelPath)
           void this.refreshCinematicSlots().catch(report);
         else void this.render().catch(report);
       });

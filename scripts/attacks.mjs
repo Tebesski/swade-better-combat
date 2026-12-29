@@ -1,5 +1,5 @@
 import {MODULE_ID, attackKind, attackSkill, calledShotFor, isOffensive, report, tokensFor, wrapMethod} from "./shared.mjs";
-import {ammoCost, ammoRangeBands, ammoState, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, loadAttackAmmo, powerState, shotgunDamage, spendPower, usesBetterCombatAmmo, weaponMeleeReach, weaponRangeInput, withItemAction} from "./equipment.mjs";
+import {ammoCost, ammoRangeBands, ammoVariant, attackUsesAmmo, bonusDamageFormula, canUse, combatProfile, commitAttack, damageOptions, damageRollProfiles, equipmentData, getActionKey, linkedDamageAllowed, loadAttackAmmo, powerState, shotgunDamage, spendPower, usesBetterCombatAmmo, weaponMeleeReach, weaponRangeInput, withItemAction} from "./equipment.mjs";
 import {attackDistance, parseTargetRange, rangeValues, reachDistance} from "./targeting-range.mjs";
 import {forceWildAttack, hasTheDrop, isWildAttackModifier, maneuverDamageModifiers, selectedManeuvers} from "./maneuvers.mjs";
 import {playAttackSound, playWeaponSound, prepareAttackSound} from "./weapon-sfx.mjs";
@@ -161,7 +161,8 @@ function recordDefaultModifiers(source, target, skill, item, ranged, melee, addi
 
 function meleeAdvantages(actor, item, selectedTargets, modifiers) {
   const twoWeapons = wieldsTwoMeleeWeapons(actor);
-  const armed = item ? isArmedForMelee(item) : actor.itemTypes?.weapon?.some(isArmedForMelee);
+  const armed = item ? isArmedForMelee(item)
+    : actor.itemTypes?.weapon?.some(isArmedForMelee) || actor.itemTypes?.shield?.some(isArmedForMelee);
   if (!twoWeapons && !armed) return [];
   const counts = new Map(selectedTargets.map(token => [token.uuid, defenderWeaponCount(token.actor)]));
   const rules = [];
@@ -482,22 +483,29 @@ export function installAttacks(openReload) {
       if (penalty || vulnerable || ignoreImprovised) options = {...options, betterCombatVulnerable: vulnerable,
         betterCombatIgnoreImprovised: ignoreImprovised, additionalMods: [...options.additionalMods ?? [],
           ...(penalty ? [{label: "Oversized Weapon", value: penalty}] : [])]};
-      if (!usesBetterCombatAmmo(item) && !data.powered) return withItemAction(item, action, () => original(trait, options, ...args));
+      const roll = config => withItemAction(item, action, () => {
+        // SWADE applies default attack modifiers only to its Weapon document type.
+        if (item.type !== "shield" || !kind || !skill) return original(trait, config, ...args);
+        const source = actingToken(this);
+        const target = game.user.targets.first()?.document;
+        const ranged = kind === "ranged", melee = kind === "melee";
+        const {additionalMods, bestNonStackingMods} = game.swade.util.getDefaultAttackModifiers(source, target, item, ranged, melee);
+        Hooks.call("swadeCalculateDefaultAttackMods", source, target, skill, item, ranged, melee, additionalMods, bestNonStackingMods);
+        const native = [...additionalMods, ...Object.values(bestNonStackingMods).filter(Boolean)];
+        return original(trait, {...config, additionalMods: [...config.additionalMods ?? [], ...native]}, ...args);
+      });
+      if (!usesBetterCombatAmmo(item) && !data.powered) return roll(options);
       const includeAmmo = attackUsesAmmo(item, kind);
       const rounds = includeAmmo ? ammoCost(item, action, kind === "ranged" ? options.rof : 1) : 0;
       const power = powerState(item, action, event);
-      if (!canUse(item, action, {rounds, event, power})) {
-        if (power.allowed && rounds && ammoState(item).rounds < rounds) {
-          void playWeaponSound(item, "dry");
-          void openReload(item).catch(report);
-        }
-        return null;
-      }
+      if (!canUse(item, action, {event, power})) return null;
       if (openRolls.has(item)) { ui.notifications.warn(`${item.name} already has a roll in progress.`); return null; }
       openRolls.add(item);
       try {
-        if (rounds && ammoState(item).rounds < rounds && !await loadAttackAmmo(item, rounds)) {
-          ui.notifications.warn(`${item.name}’s ammunition changed before the attack.`);
+        if (rounds && !await loadAttackAmmo(item, rounds)) {
+          ui.notifications.warn(`${item.name} needs ${rounds} loaded round(s).`);
+          void playWeaponSound(item, "dry");
+          void openReload(item).catch(report);
           return null;
         }
         const profiles = combatProfile(item, includeAmmo, event, action, power);
@@ -506,8 +514,8 @@ export function installAttacks(openReload) {
         const added = profiles.filter(profile => profile.attack).map(profile => ({label: profile.name, value: profile.attack}));
         const effectFlags = [...options.effectFlags ?? [], ...profiles.flatMap(profile => profile.flags), ...boost.flags];
         mods.push(...added, ...boost.mods);
-        return await withItemAction(item, action, () => original(trait, {...options, sbsTargetingAction: action, additionalMods: mods, effectFlags,
-          betterCombatProfiles: profiles, betterCombatRounds: rounds, betterCombatPoweredResistance: resistance}, ...args));
+        return await roll({...options, sbsTargetingAction: action, additionalMods: mods, effectFlags,
+          betterCombatProfiles: profiles, betterCombatRounds: rounds, betterCombatPoweredResistance: resistance});
       } finally { openRolls.delete(item); }
     });
   }
@@ -592,6 +600,9 @@ export function installAttacks(openReload) {
     if (boost.ap) configured.ap = Math.max(0, (configured.ap ?? this.system.ap ?? 0) + boost.ap);
     if (boost.heavy) configured.isHeavyWeapon = true;
     if (boost.flags.length) configured.effectFlags = [...configured.effectFlags ?? [], ...boost.flags];
+    const sourceFlags = [...profiles.flatMap(profile => profile.flags ?? []), ...usable.flatMap(effect => effect.flags), ...boost.flags];
+    const inferred = globalThis.game?.modules?.get("swade-better-effects")?.api?.inferredDamageFlags?.(sourceFlags, this.flags?.["swade-better-effects"]?.excludedTags);
+    if (inferred?.length) configured.effectFlags = [...new Set([...configured.effectFlags ?? [], ...inferred])];
     if (boost.raiseDie) profiles.unshift({kind: "powered-action", name: "Powered Action", raiseDie: boost.raiseDie, ap: 0, flags: []});
     const raiseFormula = bonusDamageFormula(this, profiles);
     if (options.betterCombatRaise && !linked?.suppression)
@@ -769,14 +780,15 @@ export function attackDamageOptions(message, {action = "damage", raise = false, 
   const formula = variant?.type === "damage" && variant.override || item.system.damage;
   const attack = message.getFlag(MODULE_ID, "attack") ?? {profiles: []};
   if (attack.touchAttack) return null;
-  if (!linkedDamageAllowed(item, action, damageRollProfiles(item, action, attack))) return null;
+  const profiles = damageRollProfiles(item, action, attack);
+  if (!linkedDamageAllowed(item, action, profiles)) return null;
   const mods = maneuverDamageModifiers(message, item.actor);
   const base = game.swade.itemChatCardHelper.getDamageMod(item);
   if (base) mods.push(base);
   if (variant?.modifier) mods.push({label: variant.name, value: variant.modifier});
   const targets = token ? [token] : tokensFor(message);
   if (!weaponDamageFormula(item, {dmgOverride: formula, betterCombatAttack: attack,
-    betterCombatTargets: targets, sbsTargetingAction: action})?.trim()) return null;
+    betterCombatTargets: targets, sbsTargetingAction: action}, profiles)?.trim()) return null;
   return {item, options: {additionalMods: mods, dmgOverride: formula, ap: variant?.ap, isHeavyWeapon: variant?.isHeavyWeapon,
     flavour: variant?.name, sbsTargetingAction: action, betterCombatAttack: attack, betterCombatRaise: raise,
     betterCombatAttackId: attack.id ?? message.id,

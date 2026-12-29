@@ -154,7 +154,7 @@ test("automatic damage converts a second Shaken to a Wound and records the actua
   });
   if (!effects) return t.skip("Better Effects is not installed alongside Better Combat");
   const {applyWounds} = await import("../scripts/incapacitation.mjs");
-  globalThis.game = {user: {isGM: true}, settings: {get: () => false}, modules: new Map([
+  globalThis.game = {user: {isGM: true}, settings: {get: () => false}, messages: new Map(), modules: new Map([
     ["swade-better-combat", {api: {applyWounds, canApplyDamage}}],
     ["swade-better-effects", {api: effects}]
   ])};
@@ -179,6 +179,21 @@ test("automatic damage converts a second Shaken to a Wound and records the actua
   assert.equal(actor.system.wounds.value, 1);
   assert.equal(blocked.state, "none");
   assert.equal(blocked.reason, immunity);
+
+  immunity = undefined;
+  game.modules.delete("swade-better-combat");
+  actor.statuses.clear();
+  actor.toggleActiveEffect = async (status, {active}) => {
+    if (active) actor.statuses.add(status);
+    else actor.statuses.delete(status);
+  };
+  Hooks.call = name => name !== "swadePreCalcWounds";
+  assert.equal(await effects.applyAutomaticDamage(message, token, {report: false}), undefined);
+  assert.equal(actor.statuses.has("shaken"), false);
+  game.modules.set("swade-targeted-damage", {active: true});
+  const targeted = await effects.applyAutomaticDamage(message, token, {report: false});
+  assert.equal(targeted.shaken, true);
+  assert.equal(actor.system.wounds.value, 1);
 });
 
 test("disabled companion scopes preserve stored data without invoking Foundry's throwing flag getter", () => {
@@ -361,8 +376,11 @@ test("RoF outcomes match kept dice, including the Wild Die replacement and an in
   assert.deepEqual(attack.targets.map(target => shots(target).map(({hit, raise}) => [hit, raise])),
     [[[true, false]], [[false, false]], [[true, true]]]);
   const token = uuid => ({uuid, actor: {}});
-  assert.deepEqual(automaticHits(message, attack, null, token).map(hit => [hit.token.uuid, hit.raise]),
+  const flagsRead = [];
+  const effects = {damageFlagsFromAttack: (_context, uuid) => { flagsRead.push(uuid); }};
+  assert.deepEqual(automaticHits(message, attack, effects, token).map(hit => [hit.token.uuid, hit.raise]),
     [["first", false], ["third", true]]);
+  assert.deepEqual(flagsRead, ["first", "third"]);
   message.significantRoll.isCritfail = true;
   message.isCritfail = false;
   assert.equal(automaticHits(message, attack, null, token).length, 2);

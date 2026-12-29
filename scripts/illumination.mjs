@@ -55,8 +55,9 @@ export function visionPenalty(actor, penalty, source, target = source) {
   return Math.max(fantasy,result.value);
 }
 function sourceToken(actor) {
+  if (actor.token?.object) return actor.token.object;
   const tokens = actor.getActiveTokens?.() ?? [];
-  return tokens.find(token => token.controlled) ?? actor.token?.object ?? tokens[0];
+  return tokens.find(token => token.controlled) ?? tokens[0];
 }
 export function darknessPenalty(darkness, thresholds = defaults) {
   for (let i = 2; i >= 0; i--) if (darkness >= thresholds[i]) return -2 * (i + 1);
@@ -98,7 +99,7 @@ function penaltyAt(token) {
     || Math.hypot(point.x - source.x, point.y - source.y) <= source.data.bright);
   if (penalty < 0) {
     if (canvas.effects.testInsideLight(point, {condition: bright})) penalty = 0;
-    else if (canvas.effects.testInsideLight(point)) penalty = Math.max(penalty, -2);
+    else if (penalty < -2 && canvas.effects.testInsideLight(point)) penalty = -2;
   }
   for (const region of document.regions ?? []) for (const behavior of region.behaviors ?? []) {
     if (!behavior.disabled && behavior.type === "attackModifiers") {
@@ -138,7 +139,7 @@ export function installIllumination() {
     const swid = skill?.system.swid ?? skill?.name?.toLowerCase();
     const item = typeof options.item === "string" ? actor.items.get(options.item) : options.item;
     if (!visualSkills.has(swid) && item?.type !== "power" && item?.type !== "weapon" && trait !== "agility") return;
-    const source = sourceToken(item?.actor?.type === "vehicle" ? item.actor : actor) ?? sourceToken(actor);
+    const source = (item?.actor?.type === "vehicle" && item.actor !== actor ? sourceToken(item.actor) : null) ?? sourceToken(actor);
     if (!source) return;
     options.betterCombatAutomaticIllumination = true;
     automatedRolls.set(roll, null);

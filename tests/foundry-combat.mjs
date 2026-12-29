@@ -31,6 +31,7 @@ try {
   const legacy = process.env.FOUNDRY_COMBAT_LEGACY === "1";
   const grid = process.env.FOUNDRY_COMBAT_GRID === "1";
   const modules = integrated ? [id, "swade-better-setting", "swade-better-effects", "swade-better-called-shots", "swade-hud"] : [id];
+  modules.push("swade-sound-engine");
   if (audit) modules.push("swade-better-money", "swade-better-powers", "swade-better-subsystems", "swade-better-templates", "swade-better-usables");
   else if (integrated) modules.push("swade-better-vehicles");
   if (legacy) modules.push("swade-tools", "swade-targeted-damage");
@@ -352,10 +353,14 @@ try {
         maneuvers: chat.getFlag(id, "attack").maneuvers, vulnerable: qa.actor.statuses.has("vulnerable")};
     }, id);
     assert.deepEqual(shot, {id: shot.id, shot: "head", hit: true, maneuvers: ["wildAttack"], vulnerable: true});
-    await page.locator(`.chat-message[data-message-id="${shot.id}"] .bcs-hit`).first().click();
+    const calledCard = page.locator(`.chat-message[data-message-id="${shot.id}"]`).first();
+    const calledDamage = calledCard.locator('[data-action="target-damage"][aria-disabled="false"]');
+    const beforeCalledDamage = await page.evaluate(() => game.messages.size);
+    await calledDamage.click();
     await roll.click();
-    const calledDamage = await page.evaluate(() => game.messages.contents.at(-1).id);
-    await resolveFromMenu(page.locator(`.chat-message[data-message-id="${calledDamage}"]`).first());
+    await calledCard.locator(".sbe-target-damage-result").waitFor();
+    assert.equal(await page.evaluate(() => game.messages.size), beforeCalledDamage);
+    await calledDamage.click();
     await page.getByRole("button", {name: "Apply result", exact: true}).waitFor();
     await page.getByRole("button", {name: "Cancel", exact: true}).last().click();
     await page.evaluate(() => {

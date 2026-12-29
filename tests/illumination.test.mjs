@@ -69,9 +69,10 @@ test("Foundry bright and dim radii and active global illumination override ambie
   const token = {documentName: "Token", parent: scene, actor, getCenterPoint: () => ({x: 0, y: 0})};
   const local = {x: 0, y: 0, data: {bright: 0}};
   const global = {data: {bright: 0}};
-  let light = local;
+  let light = local, darkness = 0.95, queries = 0;
   globalThis.canvas = {ready: true, scene, environment: {globalLightSource: global}, effects: {
-    getDarknessLevel: () => 0.95, testInsideLight: (_point, options) => !!light && options?.condition?.(light) !== false
+    getDarknessLevel: () => darkness,
+    testInsideLight: (_point, options) => { queries++; return !!light && options?.condition?.(light) !== false; }
   }};
   const flag = () => {
     const flags = [];
@@ -90,6 +91,10 @@ test("Foundry bright and dim radii and active global illumination override ambie
   assert.equal(flag(), "bright-light");
   light = null;
   assert.equal(flag(), "pitch-dark-light");
+  queries = 0;
+  darkness = 0.6;
+  assert.equal(flag(), "dim-light");
+  assert.equal(queries, 1);
 });
 test("regional darkness yields one normal toggleable modifier, with vision mitigation and disabled fallback", () => {
   const hooks = {}, values = {illuminationEnabled:true,"illumination-dim":0.4,"illumination-dark":0.8,"illumination-pitch":0.9};

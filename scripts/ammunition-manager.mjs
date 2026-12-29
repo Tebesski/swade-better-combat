@@ -77,9 +77,12 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
     const capacity = ammoCapacity(this.item);
     const {variant} = loaded;
     const {defaultAmmoVariant} = equipmentData(this.item);
-    const stock = ammoChoices(this.item, {includeBlocked: true});
+    if (!this.stock) {
+      this.stock = ammoChoices(this.item, {includeBlocked: true});
+      this.supplyIds = new Set(this.stock.flatMap(choice => choice.sources.map(source => source.id)));
+    }
+    const stock = this.stock;
     const loadable = stock.filter(choice => !choice.exceedsLimit);
-    this.supplyIds = new Set(stock.flatMap(choice => choice.sources.map(source => source.id)));
     const selected = loadable.find(choice => choice.key === this.variant)
       ?? loadable.find(choice => choice.variant === defaultAmmoVariant && choice.reserve > 0)
       ?? loadable.find(choice => choice.variant === defaultAmmoVariant)
@@ -111,9 +114,11 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
   async _onFirstRender(context, options) {
     await super._onFirstRender(context, options);
     const refresh = item => {
-      if (this.busy || this.refreshFrame !== undefined || item?.actor?.uuid !== this.item.actor?.uuid) return;
+      if (item?.actor?.uuid !== this.item.actor?.uuid) return;
       if (item.uuid !== this.item.uuid && !this.attachmentIds.has(item.id) && item.getFlag(MODULE_ID, "mountedTo") !== this.item.id
         && !this.supplyIds.has(item.id) && !supplyFits(this.item, item) && !(isCombatSupply(item) && item.name === this.item.system.ammo)) return;
+      this.stock = undefined;
+      if (this.busy || this.refreshFrame !== undefined) return;
       this.refreshFrame = requestAnimationFrame(() => {
         this.refreshFrame = undefined;
         if (this.rendered && !this.busy) {
@@ -178,6 +183,7 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const [event, id] of this.inventoryHooks ?? []) Hooks.off(event, id);
     cancelAnimationFrame(this.refreshFrame);
     this.refreshFrame = undefined;
+    this.stock = undefined;
     this.operation?.resolve(false);
     this.operation = null;
     await super._onClose(options);
@@ -208,6 +214,7 @@ class AmmunitionManager extends HandlebarsApplicationMixin(ApplicationV2) {
         if (!unloading && this.rendered) await this.close();
       }
     } finally {
+      this.stock = undefined;
       this.busy = false;
       if (this.rendered) await this.render();
     }

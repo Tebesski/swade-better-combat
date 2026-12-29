@@ -94,6 +94,16 @@ test("the generated name flag is hyphenated and follows ammunition renames", () 
   assert.equal(supplyFits(weapon, arrow), false);
 });
 
+test("ammunition wildcards preserve literal punctuation and require ordered, non-overlapping parts", () => {
+  const {stock, weapon} = inventory({acceptedAmmoFlags: ["bolt*.+*tracer", "ab*b"]});
+  const valid = stock("valid", 1, {ammoFlags: ["bolt steel .+ heavy tracer"]});
+  const wrongOrder = stock("order", 1, {ammoFlags: ["bolt tracer .+"]});
+  const overlap = stock("overlap", 1, {ammoFlags: ["ab"]});
+  assert.deepEqual(compatibleSupplies(weapon, "ammo"), [valid]);
+  assert.equal(supplyFits(weapon, wrongOrder), false);
+  assert.equal(supplyFits(weapon, overlap), false);
+});
+
 test("Shot compatibility is exact and the entire stack must fit", () => {
   const {stock} = inventory();
   const magazine = stock("a", 1, {name: "Rifle Magazine", charges: 0, standalone: true});

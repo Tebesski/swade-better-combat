@@ -1,9 +1,8 @@
 import {attackRollShots} from "./attacks.mjs";
 import {attackUsesAmmo, canUse, weaponMeleeReach} from "./equipment.mjs";
 import {t} from "./i18n.mjs";
-import {MODULE_ID, attackSkill, calledShotFor, optionalFlag, report} from "./shared.mjs";
+import {MODULE_ID, attackSkill, calledShotFor, isAttackWeapon, optionalFlag, report} from "./shared.mjs";
 import {reachDistance} from "./targeting-range.mjs";
-import {locateCanvasPoint} from "../../swade-better-setting/scripts/canvas-locate.mjs";
 
 const SETTING = "freeAttackReminders";
 const EXTRACTION_QUERY = MODULE_ID + ".chooseExtraction";
@@ -44,8 +43,8 @@ function eligibleMelee(token, combatant = token?.combatant) {
     || globalThis.Hooks?.call?.("swadeBetterCombatCanReact", actor, token) === false) return {choices: [], martial: false};
   const martial = hasEdge(actor, "martial-artist") || hasEdge(actor, "martial-warrior");
   const choices = [];
-  for (const item of itemsOfType(actor, "weapon")) {
-    if (!item.system.isMelee) continue;
+  for (const item of [...itemsOfType(actor, "weapon"), ...itemsOfType(actor, "shield")]) {
+    if (!isAttackWeapon(item) || !item.system.isMelee) continue;
     const natural = optionalFlag(item, "swade-grid-inventory", "naturalWeapon") || item.system.isNaturalWeapon;
     if (!item.isReadied && !natural) continue;
     const unarmed = /^(unarmed|unarmed-(?:attack|strike)|fists?)$/.test(swid(item.system.swid) || swid(item.name));
@@ -230,7 +229,10 @@ async function locateToken(uuid, select = false) {
   if (token.parent !== canvas.scene || !token.object?.visible && !game.user.isGM) return;
   const point = token.getCenterPoint();
   if (select && token.isOwner) token.object?.control({releaseOthers: true});
-  await locateCanvasPoint(point, {shared: !token.hidden && !token.isSecret});
+  const locate = game.modules.get("swade-better-setting")?.api?.locateCanvasPoint;
+  const shared = !token.hidden && !token.isSecret;
+  if (locate) await locate(point, {shared});
+  else await Promise.all([canvas.animatePan(point), shared && canvas.ping(point, {pull: false})]);
 }
 
 function reminder(reactor, mover, reason, kind, position) {

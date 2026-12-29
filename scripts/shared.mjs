@@ -49,6 +49,8 @@ export function attackSkill(skill, {includeAthletics = false} = {}) {
   ).toLowerCase());
 }
 
+export const isAttackWeapon = item => item?.type === "weapon" || item?.type === "shield" && !!item.system?.damage?.trim();
+
 export function attackKind(item, skill, action) {
   if (item.type === "power") return "ranged";
   const trait = item.system.actions?.additional?.[action]?.override || item.system.actions?.trait;
@@ -58,6 +60,6 @@ export function attackKind(item, skill, action) {
 
 export function isOffensive(item, action) {
   if (["resist", "macro", "damage"].includes(item.system.actions?.additional?.[action]?.type)) return false;
-  return item.type === "weapon" || item.type === "power" && !!item.system.damage
+  return isAttackWeapon(item) || item.type === "power" && !!item.system.damage
     && !Object.values(item.system.templates ?? {}).some(Boolean);
 }

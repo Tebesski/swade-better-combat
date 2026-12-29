@@ -39,6 +39,7 @@ export function attachmentSlots(weapon) {
 
 const preparing = new WeakMap();
 const prepared = new WeakMap();
+const previousHosts = new WeakMap();
 const indexedActors = new WeakSet();
 const noAttachments = Object.freeze([]);
 
@@ -46,6 +47,7 @@ function indexAttachments(items) {
   const byHost = new Map();
   const mountedItems = new Set();
   for (const item of items) {
+    if (item.type !== ATTACHMENT_TYPE && item.type !== "weapon") continue;
     const host = item.getFlag?.(MODULE_ID, "mountedTo");
     if (!host || !slotType(item)) continue;
     mountedItems.add(item.id);
@@ -85,9 +87,20 @@ export function installAttachmentPreparation() {
     const {byHost, mountedItems} = index;
     preparing.set(this, index);
     try {
-      for (const item of this.items) if (isAttachmentHost(item)) {
-        const children = byHost.get(item.id) ?? [];
-        projectAttachmentEffects(item, mountedItems.has(item.id) ? [] : usableAttachments(item, children));
+      const previous = previousHosts.get(this);
+      if (byHost.size || previous?.size) {
+        const hosts = new Set();
+        for (const [id, children] of byHost) {
+          const item = this.items.get(id);
+          if (!isAttachmentHost(item) || mountedItems.has(id)) continue;
+          hosts.add(item);
+          projectAttachmentEffects(item, usableAttachments(item, children));
+        }
+        for (const item of previous ?? []) {
+          if (!hosts.has(item)) projectAttachmentEffects(item, noAttachments);
+        }
+        if (hosts.size) previousHosts.set(this, hosts);
+        else previousHosts.delete(this);
       }
       const result = original(...args);
       if (index.items === this.items && index.size === this.items.size) prepared.set(this, index);

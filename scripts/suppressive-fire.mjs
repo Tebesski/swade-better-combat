@@ -158,9 +158,11 @@ export async function suppressiveFire(actor, {weapon, rof} = {}) {
         firstRoll ??= roll;
         const naturalOne = firstTraitDieIsOne(roll);
         if (attack.burnout && !burnoutRoll && naturalOne) burnoutRoll = roll;
+        const rollContext = roll.terms[0]?.options?.["swade-better-effects"];
+        const damageFlags = effects()?.damageFlagsFromAttack?.(rollContext, target.uuid);
         results.push({uuid: target.uuid, name: target.name, band, total: roll.total, formula: roll.formula,
           outcome: suppressionOutcome(roll.total, roll.isCritfail), ...(naturalOne && {naturalOne}),
-          ...(roll.terms[0]?.options?.["swade-better-effects"]?.roll && {flags: roll.terms[0].options["swade-better-effects"].roll})});
+          ...(rollContext?.roll && {flags: rollContext.roll}), ...(damageFlags && {damageFlags})});
       }
     } finally {
       if (canvas.scene === scene && selection !== original && sameTargets(selection))
