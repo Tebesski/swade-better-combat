@@ -52,7 +52,32 @@ export function addHeldShieldParry(actorData, parry) {
   return parry;
 }
 
+export function restrictShieldCover(target, ranged, modifiers) {
+  if (ranged || modifiers?.bestCover?.label !== "SWADE.Cover.Shield") return;
+  const cover = CONFIG.SWADE.rollModifiers.cover.modifiers;
+  let bestCover;
+  // SWADE keeps only the strongest Cover modifier. Recover any scene Cover the shield displaced.
+  for (const region of target?.regions ?? []) {
+    for (const behavior of region.behaviors ?? []) {
+      if (behavior.disabled || behavior.type !== "attackModifiers") continue;
+      const modifier = cover[behavior.system.cover];
+      if (modifier && (!bestCover || modifier.value < bestCover.value)) bestCover = modifier;
+    }
+  }
+  modifiers.bestCover = bestCover;
+}
+
 export function installShields() {
+  // Native weapon rolls call the system's internal calculator before emitting this hook.
+  Hooks.on("swadeCalculateDefaultAttackMods", (_source, target, _skill, _item, ranged, _melee, _additional, best) => {
+    restrictShieldCover(target, ranged, best);
+  });
+  // Shield attacks and per-target calculations call the exported calculator directly.
+  wrapMethod(game.swade.util, "getDefaultAttackModifiers", function (original, source, target, item, ranged, melee, ...args) {
+    const result = original(source, target, item, ranged, melee, ...args);
+    restrictShieldCover(target, ranged, result.bestNonStackingMods);
+    return result;
+  });
   const prototypes = new Set(Object.values(CONFIG.Actor.dataModels).map(model => model.prototype));
   for (const prototype of prototypes) {
     if (Object.hasOwn(prototype, "calcParry")) wrapMethod(prototype, "calcParry", function (original, ...args) {

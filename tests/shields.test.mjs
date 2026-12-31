@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {damageOptions, weaponMeleeReach} from "../scripts/equipment.mjs";
 import {attackKind, isOffensive} from "../scripts/shared.mjs";
-import {addHeldShieldParry, registerShields} from "../scripts/shields.mjs";
+import {addHeldShieldParry, registerShields, restrictShieldCover} from "../scripts/shields.mjs";
 
 const states = {STORED: 0, CARRIED: 1, OFF_HAND: 2, EQUIPPED: 3, MAIN_HAND: 4, TWO_HANDS: 5};
 
@@ -49,4 +49,34 @@ test("all three hand states contribute shield Parry without counting legacy Equi
   assert.equal(addHeldShieldParry(actor, 4), 7);
   assert.equal(actor.stats.parry.shield, 4);
   assert.deepEqual(actor.stats.parry.sources.map(({label}) => label), ["EQUIPPED", "OFF_HAND", "MAIN_HAND", "TWO_HANDS"]);
+});
+
+test("shield Cover applies to ranged attacks and falls back to scene Cover in melee", t => {
+  const previous = globalThis.CONFIG;
+  t.after(() => { globalThis.CONFIG = previous; });
+  const light = {label: "SWADE.Cover.Light", value: -2};
+  const medium = {label: "SWADE.Cover.Medium", value: -4};
+  const heavy = {label: "SWADE.Cover.Heavy", value: -6};
+  globalThis.CONFIG = {SWADE: {rollModifiers: {cover: {modifiers: {light, medium, heavy}}}}};
+  const shield = {label: "SWADE.Cover.Shield", value: -4};
+  const bestIllumination = {label: "SWADE.Illumination.Dim", value: -2};
+  const target = {regions: new Set([{behaviors: new Map([
+    ["light", {type: "attackModifiers", system: {cover: "light"}}],
+    ["disabled", {type: "attackModifiers", disabled: true, system: {cover: "heavy"}}]
+  ]).values()}])};
+  const ranged = {bestCover: shield, bestIllumination};
+  restrictShieldCover(target, true, ranged);
+  assert.deepEqual(ranged, {bestCover: shield, bestIllumination});
+
+  const melee = {bestCover: shield, bestIllumination};
+  restrictShieldCover(target, false, melee);
+  assert.deepEqual(melee, {bestCover: light, bestIllumination});
+
+  const shieldOnly = {bestCover: shield};
+  restrictShieldCover(undefined, false, shieldOnly);
+  assert.equal(shieldOnly.bestCover, undefined);
+
+  const sceneOnly = {bestCover: medium};
+  restrictShieldCover(target, false, sceneOnly);
+  assert.equal(sceneOnly.bestCover, medium);
 });
