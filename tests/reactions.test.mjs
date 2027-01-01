@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {extractionLimit, freeAttackReach, installReactions, movementOpportunities, reactionAvailable, reactionLimit, reactionPeriod} from "../scripts/reactions.mjs";
+import {defenderWeaponCount, isArmedForMelee} from "../scripts/melee-advantages.mjs";
 
 globalThis.game = {i18n: {localize: () => "Reach"}};
 
@@ -36,6 +37,13 @@ test("free attacks require an eligible reactor and Extraction recognizes both Ed
   }
   assert.equal(freeAttackReach(token("defeated", 0, -1, {weapons: [sword], defeated: true})), 0);
   assert.equal(freeAttackReach(token("unarmed", 0, -1, {weapons: [weapon]})), 0);
+  const defaultUnarmed = {...weapon, flags: {"swade-better-setting": {defaultUnarmed: true},
+    "swade-grid-inventory": {naturalWeapon: true}}};
+  const brawler = token("brawler", 0, -1, {weapons: [defaultUnarmed]});
+  assert.equal(isArmedForMelee(defaultUnarmed), false);
+  assert.equal(defenderWeaponCount(brawler.actor), 0);
+  assert.equal(freeAttackReach(brawler), 0);
+  assert.equal(freeAttackReach(token("trained", 0, -1, {weapons: [defaultUnarmed], edges: [edge("Martial Artist")]})), 1);
   assert.equal(freeAttackReach(token("martial", 0, -1, {edges: [edge("Martial Artist")]})), 1);
   assert.equal(freeAttackReach(token("claws", 0, -1, {weapons: [{...weapon, isReadied: false,
     system: {...weapon.system, isNaturalWeapon: true}}]})), 1);

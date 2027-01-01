@@ -1,6 +1,7 @@
 import {attackRollShots} from "./attacks.mjs";
 import {attackUsesAmmo, canUse, weaponMeleeReach} from "./equipment.mjs";
 import {t} from "./i18n.mjs";
+import {isDefaultUnarmed} from "./melee-advantages.mjs";
 import {MODULE_ID, attackSkill, calledShotFor, isAttackWeapon, optionalFlag, report} from "./shared.mjs";
 import {reachDistance} from "./targeting-range.mjs";
 
@@ -48,7 +49,7 @@ function eligibleMelee(token, combatant = token?.combatant) {
     const natural = optionalFlag(item, "swade-grid-inventory", "naturalWeapon") || item.system.isNaturalWeapon;
     if (!item.isReadied && !natural) continue;
     const unarmed = /^(unarmed|unarmed-(?:attack|strike)|fists?)$/.test(swid(item.system.swid) || swid(item.name));
-    if (unarmed && !natural && !martial) continue;
+    if (!martial && (isDefaultUnarmed(item) || unarmed && !natural)) continue;
     // The measurement counts adjacent spaces as one; SWADE Reach counts past adjacency.
     const distance = (weaponMeleeReach(item) ?? 0) + 1;
     if (canUse(item, "formula", {notify: false, event: "attack", rounds: attackUsesAmmo(item, "melee") ? 1 : 0})) {

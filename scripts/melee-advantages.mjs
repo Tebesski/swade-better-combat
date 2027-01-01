@@ -5,7 +5,12 @@ const naturalWeaponText = /\bnatural weapons?\b/i;
 const naturalWeaponName = /^(?:bite|claws?|fangs?|talons?|horns?|gore)$/i;
 const unarmedName = /^(?:unarmed(?:[ -](?:attack|strike))?|fists?)$/i;
 
+export function isDefaultUnarmed(item) {
+  return item.flags?.["swade-better-setting"]?.defaultUnarmed === true;
+}
+
 function isNaturalWeapon(item) {
+  if (isDefaultUnarmed(item)) return false;
   const {isNaturalWeapon, category, notes, swid} = item.system;
   return isNaturalWeapon || optionalFlag(item, "swade-grid-inventory", "naturalWeapon")
     || naturalWeaponText.test(category ?? "") || naturalWeaponText.test(notes ?? "")
@@ -13,7 +18,7 @@ function isNaturalWeapon(item) {
 }
 
 function isHeldWeapon(item) {
-  return item.isReadied && !item.system.isVehicular
+  return item.isReadied && !item.system.isVehicular && !isDefaultUnarmed(item)
     && ![item.system.swid, item.name].some(value => unarmedName.test(value?.trim()));
 }
 
